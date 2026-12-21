@@ -103,9 +103,10 @@ $EDITOR .env
 make test-email                     # arrives in the first recipient's inbox only
 
 # 3. The first full search, by hand, under tmux (it can take many hours; losing the
-#    ssh session must not kill it). It emails the report when it finishes.
-tmux new -s search
-uv run scm-data search --send       # detach with ctrl-b then d
+#    ssh session must not kill it). Built up in stages, a few use cases at a time,
+#    each stage emailing its report, so the first email (and downloads) come early.
+#    Logs to logs/search-YYYY-MM.log.
+tmux new -s stages -d "scripts/run-stages.sh --all"
 
 # 4. When it has finished: how much would be downloaded, then start downloading.
 df -h /data
@@ -114,18 +115,21 @@ tmux new -s download
 uv run scm-data download            # resumable: stopping it loses nothing
 
 # 5. Only once both have worked by hand, schedule them (`crontab -e`). The server's
-#    clock is UTC: 20:00 UTC is 7am AEDT (summer) and 6am AEST (winter).
+#    clock is UTC: 18:00 UTC is 5am AEDT (summer) and 4am AEST (winter), so the
+#    email should be in by the start of the working day.
 #    MAILTO is who cron tells when a job fails: put your own address there.
 MAILTO=<your address>
-0 20 * * * /path/to/esmporium-scm-calibration-data/scripts/run-search.sh
+0 18 * * * /path/to/esmporium-scm-calibration-data/scripts/run-search.sh --all
 5 * * * * /path/to/esmporium-scm-calibration-data/scripts/run-download.sh
 ```
 
-`run-search.sh` skips a day if the previous search is still running, and the
+`run-search.sh` skips a day if the previous search (or `run-stages.sh`) is still
+running, and the
 download worker exits at once if another is running, so an hourly entry just keeps
 one worker going. Logs go to `logs/`; cron mails `MAILTO` the tail of the log when
-either fails. Once the email is right for everyone, add `--all` to the search line
-(`run-search.sh --all`).
+either fails (if the server can send mail; a search with `--send` that fails also
+emails its error to the first recipient itself). Without `--all`, the email goes
+to the first recipient only.
 
 If a download fails, it waits (1 hour, 6 hours, 1 day, then 3 days between tries).
 Only after 5 failed rounds over at least 3 days, or straight away for a failure

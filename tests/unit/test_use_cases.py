@@ -65,3 +65,12 @@ def test_scenarios_have_no_duplicates_and_cover_every_era():
     assert "ssp245" in SCENARIOS
     assert "scen7-m" in SCENARIOS
     assert "esm-scen7-h-ext" in SCENARIOS
+
+
+def test_every_column_belongs_to_a_use_case():
+    # So a column can always say whether its use case was checked in a run.
+    from local.use_cases import TABLE_GROUPS  # noqa: PLC0415
+
+    for group in TABLE_GROUPS:
+        for column in group.column_order:
+            assert group.use_case_of(column) is not None, (group.key, column)

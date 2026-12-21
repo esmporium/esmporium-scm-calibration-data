@@ -196,8 +196,12 @@ def cmd_search(args: argparse.Namespace) -> int:
         key: narrowed(every[key], models=args.model or (), projects=args.project or ())
         for key in keys
     }
+    search_only = args.search_only
+    if search_only and not set(search_only) <= set(keys):
+        print("--search-only names use cases not being run (add them with --use-case)")
+        return 2
     scope = scope_label(models=args.model or (), projects=args.project or ())
-    if args.use_case:
+    if set(keys) != set(every):
         scope += f";use_cases={'+'.join(sorted(keys))}"
 
     engine = open_engine(settings.db_path)
@@ -208,6 +212,7 @@ def cmd_search(args: argparse.Namespace) -> int:
             use_cases,
             scope=scope,
             search=not args.no_search,
+            search_only=search_only,
             every_index=not args.first_index_only,
             max_workers=args.workers,
             reports_dir=settings.db_path.parent / "explanations" / stamp,
@@ -388,6 +393,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-search",
         action="store_true",
         help="re-solve what the database holds, without searching ESGF",
+    )
+    search_.add_argument(
+        "--search-only",
+        action="append",
+        choices=list(all_use_cases()),
+        help=(
+            "search ESGF for this use case only; the others given by --use-case are "
+            "solved from what the database already holds (for staged runs)"
+        ),
     )
     search_.add_argument(
         "--first-index-only",

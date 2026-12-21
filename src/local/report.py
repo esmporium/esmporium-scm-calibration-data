@@ -7,13 +7,15 @@ and an email re-sent, without searching again.
 The email, top to bottom:
 
 1. what the run was: when, how narrowed, and whether every search answered;
-2. what changed since the previous run of the same scope: new model-variants, lost
-   ones (and why: retracted, now failing a check, or could not be checked today), and
-   ones satisfied by newer dataset versions;
+2. what changed since the previous run of the same scope, on the use cases both
+   checked: new model-variants, lost ones (and why: retracted, now failing a check,
+   or could not be checked today), and ones satisfied by newer dataset versions; use
+   cases checked for the first time are named, not listed;
 3. one table per [TableGroup][local.use_cases.TableGroup]: a row per model (`Total`
    first, then CMIP7, CMIP6, CMIP5, models alphabetical), a column per use case or
-   experiment, and in each cell the number of variants satisfying it (after search,
-   not after download);
+   experiment (every one, even at zero, except in the scenario tables), and in each
+   cell the number of variants satisfying it (after search, not after download); a
+   use case this run did not check shows `-`;
 4. the groups we could not check (e.g. no node would serve a header);
 5. downloads: one summary line, then the model-variants that failed to download and
    need a person to look at them (step 4; a placeholder until then).
@@ -22,7 +24,6 @@ The email, top to bottom:
 from __future__ import annotations
 
 import json
-import re
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -41,7 +42,7 @@ from local.snapshots import (
     get_results,
     previous_run,
 )
-from local.use_cases import PROJECTS, TABLE_GROUPS, TableGroup
+from local.use_cases import PROJECTS, TABLE_GROUPS, TableGroup, all_use_cases
 
 MAX_LISTED = 60
 """Most items listed in any one section, so a first run does not send a novel"""
@@ -61,6 +62,17 @@ class Table:
 
     totals: dict[str, int] = field(default_factory=dict)
 
+    not_run: frozenset[str] = frozenset()
+    """Columns whose use case this run did not check, shown as `-`"""
+
+    n_hidden: int = 0
+    """Columns left out because nothing satisfies them (`hide_empty_columns`)"""
+
+    @property
+    def checked(self) -> bool:
+        """Whether this run checked any of the table's use cases"""
+        return bool(self.columns) and len(self.not_run) < len(self.columns)
+
 
 @dataclass
 class Report:
@@ -72,6 +84,8 @@ class Report:
     tables: list[Table]
     couldnt_check: list[GroupResult]
     downloads: DownloadStatusReport | None = None
+    first_checked: list[str] = field(default_factory=list)
+    """Use cases this run checked and the previous one did not, by key"""
 
 
 def _model_order(key: tuple[str, str]) -> tuple[int, str]:
@@ -80,12 +94,28 @@ def _model_order(key: tuple[str, str]) -> tuple[int, str]:
     return era, model.lower()
 
 
-def build_table(group: TableGroup, rows: Sequence[GroupResult]) -> Table:
+def build_table(
+    group: TableGroup,
+    rows: Sequence[GroupResult],
+    checked: frozenset[str] | None = None,
+) -> Table:
     """
     Count the satisfied variants of one table
 
-    Columns with nothing in them are left out, so the ERF and scenario tables show
-    the experiments somebody ran rather than every name we search for.
+    Every column is shown, even at zero, so a use case nothing satisfies yet is
+    visible, except in tables with `hide_empty_columns` (the scenario tables, too
+    wide otherwise), which show only what something satisfies.
+
+    Parameters
+    ----------
+    group
+        The table
+
+    rows
+        The run's results
+
+    checked
+        The use cases the run checked; the columns of others show `-`. `None`: all.
     """
     keys = {uc.key for uc in group.use_cases}
     variants: dict[tuple[str, str], dict[str, set[str]]] = defaultdict(
@@ -100,9 +130,27 @@ def build_table(group: TableGroup, rows: Sequence[GroupResult]) -> Table:
         for model, by_column in variants.items()
     }
     present = {column for by_column in counts.values() for column in by_column}
-    columns = [c for c in group.column_order if c in present]
-    columns += sorted(present - set(columns))
+    every = list(group.column_order)
+    for use_case in group.use_cases:
+        every += [c for c in use_case.columns if c not in every]
+    every += sorted(present - set(every))
+    columns = [c for c in every if c in present] if group.hide_empty_columns else every
     totals = {c: sum(by.get(c, 0) for by in counts.values()) for c in columns}
+
+    not_run = frozenset()
+    if checked is not None:
+        not_run = frozenset(
+            c
+            for c in columns
+            if (uc := group.use_case_of(c)) is not None and uc.key not in checked
+        )
+    if (
+        group.hide_empty_columns
+        and checked is not None
+        and not any(uc.key in checked for uc in group.use_cases)
+    ):
+        # Nothing to count, and nothing to say which columns would have been empty.
+        columns, totals, not_run = [], {}, frozenset()
 
     return Table(
         group=group,
@@ -110,6 +158,8 @@ def build_table(group: TableGroup, rows: Sequence[GroupResult]) -> Table:
         rows=sorted(counts, key=_model_order),
         counts=counts,
         totals=totals,
+        not_run=not_run,
+        n_hidden=len(every) - len(columns) if columns else 0,
     )
 
 
@@ -117,11 +167,16 @@ def build_report(engine: Engine, run: DailyRun) -> Report:
     """Gather everything the email says about one run"""
     rows = get_results(engine, run.id)  # type: ignore[arg-type]
     before = previous_run(engine, run)
-    changes = (
-        compare_runs(engine, rows, get_results(engine, before.id))  # type: ignore[arg-type]
-        if before is not None
-        else []
-    )
+    changes: list[Change] = []
+    first_checked = sorted(run.use_case_keys)
+    if before is not None:
+        shared = run.use_case_keys & before.use_case_keys
+        changes = compare_runs(
+            engine,
+            [r for r in rows if r.use_case in shared],
+            [r for r in get_results(engine, before.id) if r.use_case in shared],  # type: ignore[arg-type]
+        )
+        first_checked = sorted(run.use_case_keys - before.use_case_keys)
     couldnt = sorted(
         (r for r in rows if r.status == GroupStatus.COULDNT_ANSWER),
         key=lambda r: (
@@ -134,9 +189,13 @@ def build_report(engine: Engine, run: DailyRun) -> Report:
         run=run,
         previous=before,
         changes=changes,
-        tables=[build_table(group, rows) for group in TABLE_GROUPS],
+        tables=[
+            build_table(group, rows, checked=run.use_case_keys)
+            for group in TABLE_GROUPS
+        ],
         couldnt_check=couldnt,
         downloads=download_status(engine, run),
+        first_checked=first_checked,
     )
 
 
@@ -215,13 +274,46 @@ def _completeness(report: Report) -> list[str]:
     return lines + unanswered[:MAX_LISTED]
 
 
+USE_CASE_NAMES = {
+    "zec-1pct": "ZEC 1pct",
+    "zec-bell": "ZEC bell",
+    "erf-transient": "ERF transient",
+    "erf-timeslice": "ERF timeslice",
+    "tas-scenario-anomalies": "tas scenarios",
+    "energy-balance-scenario-anomalies": "energy balance",
+    "carbon-closure": "carbon closure",
+}
+"""How a use case without a column of its own is named in a sentence"""
+
+
+def _use_case_name(key: str) -> str:
+    use_case = all_use_cases().get(key)
+    if use_case is not None and use_case.column is not None:
+        return use_case.column
+    return USE_CASE_NAMES.get(key, key)
+
+
+def _first_checked_line(report: Report) -> list[str]:
+    if not report.first_checked:
+        return []
+    names = ", ".join(_use_case_name(k) for k in report.first_checked)
+    against = (
+        f"not in run {report.previous.id}" if report.previous is not None else "so far"
+    )
+    return [
+        f"Checked for the first time ({against}): {names}. "
+        "What satisfies them is counted in the tables, not listed here."
+    ]
+
+
 def _change_lines(report: Report) -> list[str]:
+    first = _first_checked_line(report)
     if report.previous is None:
-        return ["First run of this scope: nothing to compare against yet."]
+        return first or ["First run of this scope: nothing to compare against yet."]
     since = report.previous.started_at.strftime("%Y-%m-%d %H:%M UTC")
     if not report.changes:
-        return [f"No changes since run {report.previous.id} ({since})."]
-    lines = [f"Since run {report.previous.id} ({since}):"]
+        return [f"No changes since run {report.previous.id} ({since}).", *first]
+    lines = [*first, f"Since run {report.previous.id} ({since}):"]
     for change in report.changes[:MAX_LISTED]:
         row = change.now if change.kind != ChangeKind.LOST else change.before
         assert row is not None  # noqa: S101
@@ -240,7 +332,7 @@ def _change_lines(report: Report) -> list[str]:
 @dataclass
 class Listing:
     """
-    A table of model-variants: one row each, the dataset ids in the last column
+    A table of model-variants: one row each
 
     A cell may hold several lines, separated by newlines.
     """
@@ -266,8 +358,6 @@ COULDNT_REASONS = {
     "needs_find_aux": "cell areas / fractions not linked",
 }
 """Short forms of why a group could not be checked, by esmporium's status"""
-
-_DATASET_ID = re.compile(r"\('([^']+)', v[0-9]+\)")
 
 
 def _use_cases(rows: Iterable[GroupResult]) -> str:
@@ -308,27 +398,14 @@ def _couldnt_listing(report: Report) -> Listing | None:
         report.couldnt_check
     ).items():
         reasons: list[str] = []
-        ids: list[str] = []
         for row in group:
             status = row.reason.split(";")[0].strip()
             reason = COULDNT_REASONS.get(status) or _short(row.reason, 80)
             if reason not in reasons:
                 reasons.append(reason)
-            for each in _DATASET_ID.findall(row.reason):
-                if each not in ids:
-                    ids.append(each)
-        rows.append(
-            [
-                model,
-                variant,
-                project,
-                _use_cases(group),
-                "; ".join(reasons),
-                "\n".join(ids),
-            ]
-        )
+        rows.append([model, variant, project, _use_cases(group), "; ".join(reasons)])
     return Listing(
-        headers=["model", "variant", "era", "use cases", "reason", "dataset id"],
+        headers=["model", "variant", "era", "use cases", "reason"],
         rows=rows[:MAX_LISTED],
         n_more=max(0, len(rows) - MAX_LISTED),
     )
@@ -373,9 +450,9 @@ def _download_listing(report: Report) -> Listing | None:
         for each in groups:
             for version in each.failing:
                 failing.setdefault(version.dataset_id, version)
-        what, reasons, nodes, ids = [], [], [], []
+        what, reasons, nodes = [], [], []
         since = None
-        for dataset_id, version in failing.items():
+        for version in failing.values():
             if version.no_files:
                 what.append(f"{version.experiment} {version.variable}: no file URLs")
             else:
@@ -389,7 +466,6 @@ def _download_listing(report: Report) -> Listing | None:
             nodes += [n for n in version.data_nodes if n not in nodes]
             if version.since is not None and (since is None or version.since < since):
                 since = version.since
-            ids.append(dataset_id)
         rows.append(
             [
                 model,
@@ -400,7 +476,6 @@ def _download_listing(report: Report) -> Listing | None:
                 "\n".join(reasons),
                 ", ".join(nodes),
                 since.strftime("%Y-%m-%d") if since else "",
-                "\n".join(ids),
             ]
         )
     return Listing(
@@ -413,7 +488,6 @@ def _download_listing(report: Report) -> Listing | None:
             "reason",
             "node",
             "since",
-            "dataset id",
         ],
         rows=rows[:MAX_LISTED],
         n_more=max(0, len(rows) - MAX_LISTED),
@@ -431,22 +505,19 @@ def _html_list(lines: Sequence[str]) -> str:
 
 
 def _html_listing(listing: Listing | None, empty: str) -> str:
-    """Render a listing; the last column (dataset ids) small and grey"""
+    """Render a listing"""
     if listing is None:
         return f"<p>{escape(empty)}</p>"
-    last = len(listing.headers) - 1
     head = "".join(
         f'<th style="{HEAD}text-align:left">{escape(h)}</th>' for h in listing.headers
     )
 
-    def cell(i: int, value: str) -> str:
-        extra = "font-size:11px;color:#777;font-family:monospace;" if i == last else ""
+    def cell(value: str) -> str:
         text = "<br>".join(escape(line) for line in value.split("\n"))
-        return f'<td style="{CELL}{extra}vertical-align:top">{text}</td>'
+        return f'<td style="{CELL}vertical-align:top">{text}</td>'
 
     rows = "".join(
-        "<tr>" + "".join(cell(i, v) for i, v in enumerate(row)) + "</tr>"
-        for row in listing.rows
+        "<tr>" + "".join(cell(v) for v in row) + "</tr>" for row in listing.rows
     )
     more = f"<p>... and {listing.n_more} more</p>" if listing.n_more else ""
     return (
@@ -455,23 +526,41 @@ def _html_listing(listing: Listing | None, empty: str) -> str:
     )
 
 
+def _cell(table: Table, column: str, values: dict[str, int], *, total: bool) -> str:
+    """One cell: `-` if not checked, the count, or (outside Total) blank for none"""
+    if column in table.not_run:
+        return "-"
+    value = values.get(column, 0)
+    return str(value) if value or total else ""
+
+
+def _table_notes(table: Table) -> list[str]:
+    notes = []
+    if table.not_run:
+        notes.append("- : not checked in this run.")
+    if table.n_hidden:
+        notes.append(f"{table.n_hidden} other experiment(s): none found.")
+    return notes
+
+
 def _html_table(table: Table) -> str:
-    if not table.rows:
-        return "<p><i>No model satisfies any of these yet.</i></p>"
+    if not table.checked:
+        return "<p><i>Not checked in this run.</i></p>"
 
     head = f'<th style="{HEAD}text-align:left">model</th>' + "".join(
         f'<th style="{HEAD}">{escape(table.group.label(c))}</th>' for c in table.columns
     )
 
-    def cells(values: dict[str, int]) -> str:
+    def cells(values: dict[str, int], *, total: bool = False) -> str:
         return "".join(
-            f'<td style="{CELL}text-align:right">{values.get(c) or ""}</td>'
+            f'<td style="{CELL}text-align:right">'
+            f"{_cell(table, c, values, total=total)}</td>"
             for c in table.columns
         )
 
     rows = [
         f'<tr style="font-weight:700;background:#f4f4f4">'
-        f'<td style="{CELL}">Total</td>{cells(table.totals)}</tr>'
+        f'<td style="{CELL}">Total</td>{cells(table.totals, total=True)}</tr>'
     ]
     last_project = None
     for project, model in table.rows:
@@ -483,9 +572,13 @@ def _html_table(table: Table) -> str:
             f"{cells(table.counts[(project, model)])}</tr>"
         )
 
+    notes = "".join(
+        f'<p style="color:#555;margin:4px 0">{escape(n)}</p>'
+        for n in _table_notes(table)
+    )
     return (
         '<table style="border-collapse:collapse;font-size:13px">'
-        f"<tr>{head}</tr>{''.join(rows)}</table>"
+        f"<tr>{head}</tr>{''.join(rows)}</table>{notes}"
     )
 
 
@@ -521,24 +614,27 @@ def render_html(report: Report) -> str:
 
 
 def _text_table(table: Table) -> list[str]:
-    if not table.rows:
-        return ["No model satisfies any of these yet."]
+    if not table.checked:
+        return ["Not checked in this run."]
     labels = [table.group.label(c) for c in table.columns]
     names = ["Total"] + [f"{m} ({p})" for p, m in table.rows]
     width = max(len(n) for n in names)
     widths = [max(len(label), 3) for label in labels]
 
-    def line(name: str, values: dict[str, int]) -> str:
-        cells = (f"{values.get(c) or '':>{w}}" for c, w in zip(table.columns, widths))
+    def line(name: str, values: dict[str, int], *, total: bool = False) -> str:
+        cells = (
+            f"{_cell(table, c, values, total=total):>{w}}"
+            for c, w in zip(table.columns, widths)
+        )
         return f"{name:<{width}}  " + "  ".join(cells)
 
     out = [
         f"{'model':<{width}}  "
         + "  ".join(f"{lab:>{w}}" for lab, w in zip(labels, widths))
     ]
-    out.append(line("Total", table.totals))
+    out.append(line("Total", table.totals, total=True))
     out += [line(f"{m} ({p})", table.counts[(p, m)]) for p, m in table.rows]
-    return out
+    return out + _table_notes(table)
 
 
 def _text_listing(listing: Listing | None, empty: str) -> list[str]:

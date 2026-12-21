@@ -2,7 +2,7 @@
 #
 # The daily search, for cron: search ESGF, resolve, record, and email the report.
 #
-#   0 20 * * * /path/to/esmporium-scm-calibration-data/scripts/run-search.sh
+#   0 18 * * * /path/to/esmporium-scm-calibration-data/scripts/run-search.sh --all
 #
 # Extra arguments are passed to `scm-data search`. By default the email goes to the
 # first EMAIL_RECIPIENTS address only; add `--all` once it is ready for everyone.

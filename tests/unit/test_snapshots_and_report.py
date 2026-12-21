@@ -55,9 +55,9 @@ def row(  # noqa: PLR0913
     )
 
 
-def store(engine, scope, rows, complete=True):
+def store(engine, scope, rows, complete=True, use_cases="tcr"):
     with Session(engine) as session:
-        run = DailyRun(scope=scope, use_cases="tcr", complete=complete)
+        run = DailyRun(scope=scope, use_cases=use_cases, complete=complete)
         session.add(run)
         session.commit()
         session.refresh(run)
@@ -131,14 +131,69 @@ def test_build_table_counts_variants_and_orders_rows():
 
     # CMIP7 first, then CMIP6, then CMIP5; unsatisfied models are not rows.
     assert table.rows == [("CMIP7", "ZZ-ESM"), ("CMIP6", "MIROC6"), ("CMIP5", "AA-ESM")]
-    # In the group's order; empty columns dropped; other tables' columns ignored.
-    assert table.columns == ["ECS", "TCR", "esm-bell-750PgC"]
+    # Every column, in the group's order, even at zero; other tables' ignored.
+    assert table.columns == list(group.column_order)
+    assert "piClim-4xCO2" not in table.columns
     assert table.counts[("CMIP6", "MIROC6")] == {
         "TCR": 2,
         "ECS": 1,
         "esm-bell-750PgC": 1,
     }
-    assert table.totals == {"ECS": 1, "TCR": 4, "esm-bell-750PgC": 1}
+    assert table.totals["TCR"] == 4
+    assert table.totals["TCRE flat10"] == 0
+    assert table.not_run == frozenset()
+
+
+def test_scenario_tables_hide_empty_columns():
+    group = next(g for g in TABLE_GROUPS if g.key == "tas-scenarios")
+    rows = [
+        row(use_case="tas-scenario-anomalies", column="ssp245", experiment="ssp245")
+    ]
+
+    table = build_table(group, rows, checked=frozenset({"tas-scenario-anomalies"}))
+    assert table.columns == ["ssp245"]
+    assert table.n_hidden == len(group.column_order) - 1
+
+    not_checked = build_table(group, rows, checked=frozenset({"ecs"}))
+    assert not not_checked.checked
+
+
+def test_unchecked_use_cases_show_a_dash(engine):
+    run = store(
+        engine,
+        "full;use_cases=ecs",
+        [row(use_case="ecs", column="ECS")],
+        use_cases="ecs",
+    )
+    text = render_text(build_report(engine, run))
+    lines = text.splitlines()
+    header = lines.index("CLIMATE RESPONSE: ECS, TCR, TCRE AND ZEC") + 1
+    total = lines[header + 1].split()
+    assert lines[header].split()[1:3] == ["ECS", "TCR"]
+    assert total[1:3] == ["1", "-"]
+    assert "- : not checked in this run." in text
+    assert "Not checked in this run." in text
+
+
+def test_stages_compare_on_shared_use_cases(engine):
+    ecs = row(use_case="ecs", column="ECS")
+    first = store(engine, "full;use_cases=ecs", [ecs], use_cases="ecs")
+    second = store(
+        engine,
+        "full;use_cases=ecs+tcr",
+        [row(use_case="ecs", column="ECS"), row(model="NEWTCR")],
+        use_cases="ecs,tcr",
+    )
+    store(engine, "models=MIROC6", [row()], use_cases="ecs,tcr")
+
+    assert previous_run(engine, second).id == first.id
+    report = build_report(engine, second)
+    # TCR is new to the comparison: named once, not listed model by model.
+    assert report.changes == []
+    assert report.first_checked == ["tcr"]
+    text = render_text(report)
+    assert "Checked for the first time (not in run 1): TCR." in text
+    assert "NEWTCR" not in text.split("CLIMATE RESPONSE")[0]
 
 
 def test_report_renders(engine):
@@ -166,11 +221,9 @@ def test_report_renders(engine):
     lines = text.splitlines()
     total = lines.index("CLIMATE RESPONSE: ECS, TCR, TCRE AND ZEC") + 2
     assert lines[total].startswith("Total")
-    assert "X | r1i1p1f1 | CMIP6 | TCR | time information unreadable | " in text
-
-    assert text.splitlines()[text.splitlines().index("COULD NOT CHECK") + 2].endswith(
-        "| CMIP6.a.b"
-    )
+    couldnt = text.splitlines()[text.splitlines().index("COULD NOT CHECK") + 2]
+    assert couldnt == "X | r1i1p1f1 | CMIP6 | TCR | time information unreadable"
+    assert "CMIP6.a.b" not in text
     html = render_html(report)
     assert html.index("Total") < html.index("ACCESS-CM2 <span")
     assert get_results(engine, run.id)

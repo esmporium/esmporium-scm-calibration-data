@@ -59,11 +59,23 @@ class DailyRun(LocalBase, table=True):
     What the run was narrowed to, e.g. `full` or `models=MIROC6`
 
     Runs are only ever compared with an earlier run of the same scope: a run of one
-    model compared with a full run would report every other model as lost.
+    model compared with a full run would report every other model as lost. A
+    `;use_cases=...` suffix (a run of some use cases only) is not part of that: runs
+    of different use cases are compared on the use cases they share.
     """
 
     use_cases: str
     """The use-case keys solved, comma separated"""
+
+    @property
+    def use_case_keys(self) -> frozenset[str]:
+        """The use-case keys solved"""
+        return frozenset(key for key in self.use_cases.split(",") if key)
+
+    @property
+    def base_scope(self) -> str:
+        """The scope without its `;use_cases=...` part: what runs are compared by"""
+        return self.scope.split(";use_cases=")[0]
 
     complete: bool = False
     """Whether every search was answered. An incomplete run's losses are suspect."""
@@ -303,15 +315,24 @@ def get_run(engine: Engine, run_id: int | None = None) -> DailyRun | None:
 
 
 def previous_run(engine: Engine, run: DailyRun) -> DailyRun | None:
-    """Get the finished run before `run` of the same scope, preferably complete"""
+    """
+    Get the run to compare `run` with
+
+    The latest finished run before it of the same base scope (models and projects)
+    sharing at least one use case, preferring one whose searches all answered.
+    """
     with Session(engine) as session:
-        earlier = session.exec(
-            select(DailyRun)
-            .where(DailyRun.scope == run.scope)
-            .where(col(DailyRun.id) < run.id)
-            .where(col(DailyRun.finished_at).is_not(None))
-            .order_by(col(DailyRun.id).desc())
-        ).all()
+        earlier = [
+            each
+            for each in session.exec(
+                select(DailyRun)
+                .where(col(DailyRun.id) < run.id)
+                .where(col(DailyRun.finished_at).is_not(None))
+                .order_by(col(DailyRun.id).desc())
+            ).all()
+            if each.base_scope == run.base_scope
+            and each.use_case_keys & run.use_case_keys
+        ]
     complete = [each for each in earlier if each.complete]
     return (complete or list(earlier) or [None])[0]
 

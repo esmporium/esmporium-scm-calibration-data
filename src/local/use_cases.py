@@ -570,6 +570,12 @@ class UseCase:
     out over experiments (`group_by` includes `experiment`).
     """
 
+    experiments: tuple[str, ...] = ()
+    """
+    For a requirement which fans out over experiments, every experiment it can give
+    a column for. Used to show a column even when nothing satisfies it.
+    """
+
     def __post_init__(self) -> None:
         """Check the column choice matches how the requirement groups"""
         fans_out = "experiment" in self.requirement.group_by
@@ -579,6 +585,14 @@ class UseCase:
                 f"by experiment (group_by={self.requirement.group_by})"
             )
             raise ValueError(msg)
+        if fans_out != bool(self.experiments):
+            msg = f"{self.key}: experiments must be given exactly when it fans out"
+            raise ValueError(msg)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """Every column this use case can be counted in"""
+        return (self.column,) if self.column is not None else self.experiments
 
     def column_for(self, group: dict[str, str | None]) -> str:
         """
@@ -628,6 +642,19 @@ class TableGroup:
     column_labels: dict[str, str] = field(default_factory=dict)
     """Shorter headings for some columns, e.g. an experiment id; others show as is"""
 
+    hide_empty_columns: bool = False
+    """
+    Leave out columns nothing satisfies, for tables too wide to show whole (the
+    scenario tables: one column per scenario, over forty of them)
+    """
+
+    def use_case_of(self, column: str) -> UseCase | None:
+        """Get the use case a column counts, if any"""
+        for use_case in self.use_cases:
+            if column in use_case.columns:
+                return use_case
+        return None
+
     def label(self, column: str) -> str:
         """Get the heading a column is shown under"""
         return self.column_labels.get(column, column)
@@ -643,8 +670,8 @@ TABLE_GROUPS: tuple[TableGroup, ...] = (
             UseCase("tcre-flat10", TCRE_FLAT10, column="TCRE flat10"),
             UseCase("tcre-1pct", TCRE_1PCT, column="TCRE 1pct"),
             UseCase("zec-flat10", ZEC_FLAT10, column="ZEC flat10"),
-            UseCase("zec-1pct", ZEC_1PCT),
-            UseCase("zec-bell", ZEC_BELL),
+            UseCase("zec-1pct", ZEC_1PCT, experiments=ZEC_1PCT_BRANCHES),
+            UseCase("zec-bell", ZEC_BELL, experiments=ZEC_BELLS),
             UseCase("flat10-cdr", FLAT10_CDR, column="flat10 CDR"),
         ),
         column_order=(
@@ -671,27 +698,43 @@ TABLE_GROUPS: tuple[TableGroup, ...] = (
         key="erf",
         title="Effective radiative forcing (transient and timeslice)",
         use_cases=(
-            UseCase("erf-transient", ERF_TRANSIENT_REQ),
-            UseCase("erf-timeslice", ERF_TIMESLICE_REQ),
+            UseCase("erf-transient", ERF_TRANSIENT_REQ, experiments=ERF_TRANSIENT),
+            UseCase("erf-timeslice", ERF_TIMESLICE_REQ, experiments=ERF_TIMESLICE),
         ),
         column_order=(*ERF_TRANSIENT, *ERF_TIMESLICE),
     ),
     TableGroup(
         key="tas-scenarios",
         title="tas anomalies in scenarios",
-        use_cases=(UseCase("tas-scenario-anomalies", TAS_SCENARIOS),),
+        use_cases=(
+            UseCase("tas-scenario-anomalies", TAS_SCENARIOS, experiments=SCENARIOS),
+        ),
         column_order=SCENARIOS,
+        hide_empty_columns=True,
     ),
     TableGroup(
         key="energy-balance",
         title="Energy balance anomalies in scenarios",
-        use_cases=(UseCase("energy-balance-scenario-anomalies", ENERGY_BALANCE),),
+        use_cases=(
+            UseCase(
+                "energy-balance-scenario-anomalies",
+                ENERGY_BALANCE,
+                experiments=SCENARIOS,
+            ),
+        ),
         column_order=SCENARIOS,
+        hide_empty_columns=True,
     ),
     TableGroup(
         key="carbon-closure",
         title="Carbon closure",
-        use_cases=(UseCase("carbon-closure", CARBON_CLOSURE),),
+        use_cases=(
+            UseCase(
+                "carbon-closure",
+                CARBON_CLOSURE,
+                experiments=CARBON_CLOSURE_EXPERIMENTS,
+            ),
+        ),
         column_order=CARBON_CLOSURE_EXPERIMENTS,
     ),
 )

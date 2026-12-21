@@ -18,7 +18,7 @@ import datetime
 import json
 import logging
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from esmporium.db import (
@@ -110,6 +110,7 @@ def narrowed(
             rank=original.rank,
         ),
         column=use_case.column,
+        experiments=use_case.experiments,
     )
 
 
@@ -290,6 +291,7 @@ def run_daily(  # noqa: PLR0913
     *,
     scope: str,
     search: bool = True,
+    search_only: Collection[str] | None = None,
     every_index: bool = True,
     max_workers: int = 4,
     reports_dir: Path | None = None,
@@ -311,6 +313,12 @@ def run_daily(  # noqa: PLR0913
     search
         Whether to search ESGF first. `False` re-solves what the database already
         holds, which is quick and useful when only the requirements changed.
+
+    search_only
+        Search ESGF for these use cases only, but solve and record every one of
+        `use_cases` from what the database holds. For building up a day's runs a few
+        use cases at a time, where the earlier ones were searched an hour ago. The
+        daily search leaves this as `None`: every use case is searched afresh.
 
     every_index
         Ask every search index, not only the first to answer
@@ -335,6 +343,9 @@ def run_daily(  # noqa: PLR0913
         observer = DeferredSearchHealth(engine)
         with http_client() as client:
             for key, use_case in use_cases.items():
+                if search_only is not None and key not in search_only:
+                    logger.info("search: %s skipped, solved from the database", key)
+                    continue
                 logger.info("search: %s", key)
                 report = search_requirement(
                     engine,
