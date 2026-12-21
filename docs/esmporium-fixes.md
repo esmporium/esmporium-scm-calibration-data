@@ -19,6 +19,24 @@ When a fix lands, tick it here, bump the pin in this repository's `pyproject.tom
 and delete the matching workaround (each is marked `WORKAROUND(esmporium-N)` in our
 code).
 
+## Status (2026-12-21)
+
+Opened in esmporium as a stack on #104. See esmporium's
+`docs/further-background/deployment-fixes-19.md` for what each one does.
+
+| # | esmporium PR | State |
+|---|---|---|
+| 1 | [#109](https://github.com/esmporium/esmporium/pull/109) 19a | open. Wider than described here: every search request now waits until the caller's transaction is committed (aux and parent lookups too). Still open: the header-read health recorder has the same problem, though nothing passes it into a parent lookup today |
+| 3 | [#105](https://github.com/esmporium/esmporium/pull/105) 19b | open. Unreadable versions are listed in `without_facts`; a missing header reader still raises |
+| 4 | [#106](https://github.com/esmporium/esmporium/pull/106) 19c | open |
+| 5 | [#107](https://github.com/esmporium/esmporium/pull/107) 19d | open |
+| 9 | [#108](https://github.com/esmporium/esmporium/pull/108) 19e | open. Skips an index after 3 failed calls and no success in the last day; both are settings |
+| 6 | not opened | **we owe evidence**: measured on the cited ACCESS-CM2 files, a header took 1 request and header + time bounds 7-11, within today's 8/32. Which read actually ran out? |
+| 7 | not for esmporium yet | **built here first** (decided 2026-12-21): our own retry/escalation policy beside esmporium's `Download` table. Moved upstream later only if it proves general. The one esmporium behaviour it has to work around is GIVEN_UP being re-queued by `queue_downloads`. |
+| **12** | not opened | **new, high: blocks every CMIP7 lineage.** See item 12 below for a 2-minute reproduction |
+| 13 | not opened | low: a stored AMBIGUOUS aux link is not asked about again, so a better linker never gets to re-link it |
+| 2, 8, 10, 11 | not opened | still to do |
+
 ## Priority order
 
 | # | What | Blocks us? | Priority |
@@ -26,13 +44,14 @@ code).
 | 1 | SQLite deadlock: file-access processor + search-health observer | worked around | **high**: a trap for every user |
 | 3 | `find_parents_by_id` is all-or-nothing | worked around, slowly | **high** |
 | 4 | `find_aux_by_id`'s default searcher saves no files | worked around | **high**: linked aux silently never downloads |
-| 7 | GIVEN_UP re-queued; no retry wait or escalation | blocks step 4 (downloads) | **high, before downloads** |
+| 7 | GIVEN_UP re-queued; no retry wait or escalation | built in this repository (step 4) | here, not esmporium, for now |
 | 2 | `search_and_track` cannot record file access | not needed for step 2 | medium |
 | 5 | `SameModelGrid()` ranks nothing by default | worked around | medium |
 | 6 | `HEADER_READ_BUDGET` too small for netCDF-4 | worked around | medium |
 | 9 | health selector keeps asking dead indexes | worked around | medium |
 | 8 | no solve snapshots / solve-to-solve diff | built here first | later: upstream once settled |
 | 10 | the solve -> look up -> solve loop is re-written by every caller | built here first | later |
+| 11 | noisy INFO log when a search record repeats itself | logger quietened | low |
 
 ## 1. SQLite deadlock between the file-access processor and the search-health observer
 
@@ -171,3 +190,54 @@ repository all write the same loop: solve; if `find_parents_by_id_inputs`, walk
 parents; if `find_aux_by_id_inputs`, link aux; if `enrich_by_id_inputs`, enrich;
 solve again, trying each input once per run. A `resolve(engine, requirement, ...)` in
 `esmporium.db` would be the natural home once ours has run at scale.
+
+## 11. A noisy INFO log line for every unchanged search record
+
+- **Where:** `esmporium.db.results_to_database` logs, at INFO, lines like "The search
+  record of dataset version 789 now says no_time_axis, where an earlier one said
+  no_time_axis" -- the same value on both sides, once per dataset per search. Seen on
+  2026-12-21 searching CMIP6 MIROC6; dozens of lines per small search.
+- **Our workaround:** that logger is set to WARNING.
+- **Suggested fix:** only log when the value actually changed (or at DEBUG).
+
+## 12. The parent search finds nothing for CMIP7, so every CMIP7 lineage fails
+
+- **What happens:** `find_parents_by_id` on CMIP7
+  `ACCESS-ESM1-6.1pctCO2.r1i1p1f1.glb.mon.tas.tavg-h2m-hxy-u.g115` reads the parent
+  from the search record correctly (CMIP7, ACCESS-ESM1-6, piControl, r1i1p1f1), then
+  raises `ParentResolutionError`: "declares parent (CMIP7 ACCESS-ESM1-6 piControl
+  r1i1p1f1) but the search index publishes no datasets for it", and records the
+  parent info as `not_on_esgf`. In a longer run, the same thing was recorded as
+  `variable_not_published`.
+- **But ESGF has it:** `search(requirement(tree=leaf(Query(variable="tas"), "tas"),
+  where=Query(project="CMIP7", model="ACCESS-ESM1-6", experiment="piControl"), ...))`
+  returns 14 datasets, including `...piControl.r1i1p1f1.glb.mon.tas.tavg-h2m-hxy-u.g115`
+  (2026-12-21, both STAC mirrors). Same for `esm-piControl`.
+- **Consequence:** every CMIP7 requirement with `Ancestors` (ECS, TCR, TCRE, ZEC,
+  scenario anomalies) is unsatisfied for every CMIP7 model, and nothing CMIP7 is
+  downloaded for them. CMIP6 lineages resolve fine in the same runs. (CMIP-Output-
+  Tracking's CMIP7 Gregory walk worked on 2026-11-10, so this may be a regression, or
+  a change on the STAC side.)
+- **Reproduce** (about 2 minutes, fresh database), from this repository:
+
+  ```sh
+  DB_PATH=/tmp/c7/c7.sqlite uv run scm-data search --use-case tcr \
+      --model ACCESS-ESM1-6 --project CMIP7
+  sqlite3 /tmp/c7/c7.sqlite "select dataset_version_id, resolution, parent_experiment \
+      from datasetversionparentinfo"
+  ```
+
+  This uses `build_parent_searcher_with_file_access` with a health selector (see
+  `src/local/esgf.py`, `walk_parents`). Worth checking whether the default searcher and
+  selector reproduce it too, and what query the parent search actually sends for CMIP7
+  (facet names, `parent_activity`, `variant_label` vs CMIP7's own spelling).
+
+## 13. A stored AMBIGUOUS aux link is never asked about again
+
+- **What happens:** once `find_aux_by_id` records an `AMBIGUOUS` link, later solves
+  report the group as ambiguous without putting it back in `find_aux_by_id_inputs`,
+  so improving the linker (e.g. a better ranking) never re-links it.
+  `find_aux_by_id` itself would re-evaluate it (only `FOUND` links are skipped without
+  `relink`); it is just never asked.
+- **Our workaround:** none needed yet. Our server database starts fresh with the
+  better linker. A database kept across a linker change would need a manual relink.

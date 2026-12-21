@@ -24,8 +24,9 @@ this repository rather than there (2026-12-21):
   land fraction `sftlf` is **required** for land carbon variables, which are
   published per square metre of land and cannot be totalled without it.
 
-Placeholders, pending the supervisor (marked `PENDING` below): the ERF experiment
-list, the energy-balance variables, and the carbon-closure layout.
+Confirmed with the supervisor (2026-12-21): the ERF experiments are a hard-coded
+list; energy balance needs all of rsdt, rlut, rsut and hfds, each traced back to its
+control; carbon closure is one column per experiment.
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ from esmporium.requirements import (
     requirement,
     scope,
 )
+
+from local.ranking import TimeMeanFirst
 
 # ---------------------------------------------------------------------- vocabulary
 
@@ -227,9 +230,11 @@ ScenarioMIP's own experiments plus their emissions-driven (`esm-`) and extension
 exist in an era simply find nothing there.
 """
 
-# PENDING: the supervisor is confirming which ERF experiments to track. For now,
-# every piClim experiment in the CMIP6 and CMIP7 vocabularies except the control
-# itself and piClim-p4K (an SST warming experiment, not a forcing).
+# Hard-coded, as agreed: every piClim experiment in the CMIP6 and CMIP7
+# vocabularies except the control itself and piClim-p4K (an SST warming experiment,
+# not a forcing). The supervisor expected transient runs only for all forcings and
+# aerosols; histnat and histghg are kept because CMIP6 has them (piClim-histghg was
+# on ESGF on 2026-12-21). An experiment nobody ran finds nothing and costs nothing.
 ERF_TRANSIENT = (
     "piClim-histall",
     "piClim-histaer",
@@ -282,12 +287,11 @@ The fixed-SST control a piClim experiment is compared with
 A sibling, not an ancestor: both are children of piControl.
 """
 
-# PENDING: the supervisor is confirming the variables. esmporium's use case has these
-# four without a control; "anomalies" says each is traced back to its control.
+# All four required, each traced back to its control (supervisor, 2026-12-21).
 ENERGY_BALANCE_VARIABLES = ("rsdt", "rlut", "rsut", "hfds")
 
-# PENDING: the supervisor is confirming the layout. For now each experiment is its
-# own column, rather than 1pctCO2 required and the rest optional.
+# One column per experiment (supervisor, 2026-12-21), rather than 1pctCO2 required
+# and the rest optional as in esmporium's use case.
 CARBON_CLOSURE_EXPERIMENTS = (
     "1pctCO2",
     "1pctCO2-bgc",
@@ -313,6 +317,15 @@ CARBON_CLOSURE_EXPERIMENTS = (
 # ---------------------------------------------------------------- the requirements
 
 
+RANK = (TimeMeanFirst(),)
+"""How every requirement breaks ties between candidates: CMIP7's time means first"""
+
+
+def _requirement(**kwargs) -> Requirement:
+    """Build a requirement with this repository's tie-breakers"""
+    return requirement(rank=RANK, **kwargs)
+
+
 def _named(name: str) -> str:
     """Prefix a requirement name, so ours are easy to tell apart in the database"""
     return f"scm-{name}"
@@ -331,7 +344,7 @@ def _gregory(name: str, experiments: str | tuple[str, ...]) -> Scope:
     )
 
 
-ECS = requirement(
+ECS = _requirement(
     name=_named("ecs"),
     tree=all_of(
         _gregory("abrupt4x", ABRUPT_4X),
@@ -349,7 +362,7 @@ tas, rsdt, rlut and rsut from abrupt-4xCO2, each with its control holding the fi
 exist.
 """
 
-TCR = requirement(
+TCR = _requirement(
     name=_named("tcr"),
     tree=atmos("tas")
     .where(Query(experiment="1pctCO2"))
@@ -365,7 +378,7 @@ TCR is the mean of years 61 to 80, so the run and its control hold the first 80 
 from the branch point.
 """
 
-TCRE_FLAT10 = requirement(
+TCRE_FLAT10 = _requirement(
     name=_named("tcre-flat10"),
     tree=atmos("tas")
     .where(Query(experiment="esm-flat10"))
@@ -376,7 +389,7 @@ TCRE_FLAT10 = requirement(
 )
 """TCRE from esm-flat10: tas, with a control covering the run"""
 
-TCRE_1PCT = requirement(
+TCRE_1PCT = _requirement(
     name=_named("tcre-1pct"),
     tree=all_of(atmos("tas"), ocean("fgco2"), land("nbp"))
     .where(Query(experiment="1pctCO2"))
@@ -406,7 +419,7 @@ def _zec(experiments: str | tuple[str, ...]) -> Node:
     )
 
 
-ZEC_FLAT10 = requirement(
+ZEC_FLAT10 = _requirement(
     name=_named("zec-flat10"),
     tree=_zec("esm-flat10-zec"),
     where=MONTHLY,
@@ -414,7 +427,7 @@ ZEC_FLAT10 = requirement(
 )
 """Zero emissions commitment from esm-flat10-zec, via esm-flat10 to the control"""
 
-ZEC_1PCT = requirement(
+ZEC_1PCT = _requirement(
     name=_named("zec-1pct"),
     tree=_zec(ZEC_1PCT_BRANCHES),
     where=MONTHLY,
@@ -422,7 +435,7 @@ ZEC_1PCT = requirement(
 )
 """Zero emissions commitment from each 1pctCO2 branch, via 1pctCO2 to the control"""
 
-ZEC_BELL = requirement(
+ZEC_BELL = _requirement(
     name=_named("zec-bell"),
     tree=_zec(ZEC_BELLS),
     where=MONTHLY,
@@ -430,7 +443,7 @@ ZEC_BELL = requirement(
 )
 """Zero emissions commitment from each bell-shaped emissions pathway"""
 
-FLAT10_CDR = requirement(
+FLAT10_CDR = _requirement(
     name=_named("flat10-cdr"),
     tree=_zec("esm-flat10-cdr"),
     where=MONTHLY,
@@ -448,7 +461,7 @@ def _erf(experiments: tuple[str, ...]) -> Node:
     )
 
 
-ERF_TRANSIENT_REQ = requirement(
+ERF_TRANSIENT_REQ = _requirement(
     name=_named("erf-transient"),
     tree=_erf(ERF_TRANSIENT).with_constraints(
         Spans(role="control", at_least=TimeDelta(30, YEARS))
@@ -463,7 +476,7 @@ The two never span the same years, so the only check is that the control is long
 enough to average: at least 30 years.
 """
 
-ERF_TIMESLICE_REQ = requirement(
+ERF_TIMESLICE_REQ = _requirement(
     name=_named("erf-timeslice"),
     tree=_erf(ERF_TIMESLICE).with_constraints(SameTimeRange(roles=("self", "control"))),
     where=MONTHLY,
@@ -471,7 +484,7 @@ ERF_TIMESLICE_REQ = requirement(
 )
 """ERF of one forcing agent: the run and its control over the same years"""
 
-TAS_SCENARIOS = requirement(
+TAS_SCENARIOS = _requirement(
     name=_named("tas-scenario-anomalies"),
     tree=atmos("tas")
     .where(Query(experiment=SCENARIOS))
@@ -482,7 +495,7 @@ TAS_SCENARIOS = requirement(
 )
 """tas in each scenario, relative to the control it reaches through historical"""
 
-ENERGY_BALANCE = requirement(
+ENERGY_BALANCE = _requirement(
     name=_named("energy-balance-scenario-anomalies"),
     tree=all_of(
         *(
@@ -500,7 +513,7 @@ ENERGY_BALANCE = requirement(
 )
 """The top-of-atmosphere imbalance and ocean heat uptake in each scenario"""
 
-CARBON_CLOSURE = requirement(
+CARBON_CLOSURE = _requirement(
     name=_named("carbon-closure"),
     tree=all_of(
         # The pools as a total, or else their four parts; productivity as net, or
@@ -612,6 +625,13 @@ class TableGroup:
     Columns not listed come after, alphabetically.
     """
 
+    column_labels: dict[str, str] = field(default_factory=dict)
+    """Shorter headings for some columns, e.g. an experiment id; others show as is"""
+
+    def label(self, column: str) -> str:
+        """Get the heading a column is shown under"""
+        return self.column_labels.get(column, column)
+
 
 TABLE_GROUPS: tuple[TableGroup, ...] = (
     TableGroup(
@@ -637,6 +657,15 @@ TABLE_GROUPS: tuple[TableGroup, ...] = (
             *ZEC_BELLS,
             "flat10 CDR",
         ),
+        column_labels={
+            **{
+                e: f"ZEC 1pct {e.split('-')[-1].removesuffix('PgC')}"
+                for e in ZEC_1PCT_BRANCHES
+            },
+            **{
+                e: f"ZEC bell {e.split('-')[-1].removesuffix('PgC')}" for e in ZEC_BELLS
+            },
+        },
     ),
     TableGroup(
         key="erf",

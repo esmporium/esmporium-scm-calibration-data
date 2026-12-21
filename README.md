@@ -50,9 +50,9 @@ What is searched for, and which table each use case is counted in, is all in
 Build status:
 
 - [x] scaffold: esmporium pin, use cases, settings, email
-- [ ] daily search, solve snapshots and the email
-- [ ] download worker and its retry policy
-- [ ] cron on the server
+- [x] daily search, solve snapshots and the email (first draft of the layout)
+- [x] download worker and its retry policy
+- [ ] running on the server (see below)
 
 ## Usage
 
@@ -67,11 +67,71 @@ uv run scm-data --help
 | `make use-cases` | list every table and use case, and the searches each compiles to (offline) |
 | `make init-db` | create the database and migrate it to esmporium's schema |
 | `make test-email` | send a sample email to the **first** recipient only (`--all` for everyone, `--to` to override, `--dry-run` to print) |
+| `uv run scm-data search` | search ESGF, resolve, and record what every use case concluded; `--model`, `--project` and `--use-case` narrow it for a quick run, `--no-search` re-solves what the database holds, `--send` emails the report |
+| `uv run scm-data report` | rebuild the email for the latest run (or `--run N`) from the database alone, no network: print it, `--html PATH` to view in a browser, `--send` to email it |
+
+A narrowed run (e.g. `--model MIROC6`) is only ever compared with earlier runs
+narrowed the same way, so a quick test never reports every other model as lost.
+Each run also writes every use case's full explanation, round by round, to
+`dbs/explanations/<time>/`, which is where to look to see why one model-variant is
+or is not satisfied.
 | `make test` | run the tests |
 
 `.env` is git-ignored and must stay that way. For Gmail, `SMTP_PASSWORD` is an app
 password (16 characters, no spaces); the values from CMIP-Output-Tracking's `.env`
 can be copied across.
+
+## Running it on the server
+
+Everything reaches the server by `git pull`, except two things which never do: the
+`.env` file (git-ignored, it holds the mail password) and the crontab.
+
+```sh
+# 1. Get the code, and the environment (uv installs Python 3.13 by itself).
+git clone git@github.com:esmporium/esmporium-scm-calibration-data.git
+cd esmporium-scm-calibration-data
+uv sync
+
+# 2. Settings: copy .env.example and fill in the mail settings (as on your laptop),
+#    plus the server's paths:
+#      DB_PATH=/data/esmporium/scm-calibration-data/scm-calibration-data.sqlite
+#      DOWNLOAD_ROOT_CMIP5=/data/esmporium/data/cmip5-scratch
+#      DOWNLOAD_ROOT_CMIP6=/data/esmporium/data/cmip6-scratch
+#      DOWNLOAD_ROOT_CMIP7=/data/esmporium/data/cmip7-scratch
+cp .env.example .env
+$EDITOR .env
+make test-email                     # arrives in the first recipient's inbox only
+
+# 3. The first full search, by hand, under tmux (it can take many hours; losing the
+#    ssh session must not kill it). It emails the report when it finishes.
+tmux new -s search
+uv run scm-data search --send       # detach with ctrl-b then d
+
+# 4. When it has finished: how much would be downloaded, then start downloading.
+df -h /data
+uv run scm-data download --dry-run
+tmux new -s download
+uv run scm-data download            # resumable: stopping it loses nothing
+
+# 5. Only once both have worked by hand, schedule them (`crontab -e`). The server's
+#    clock is UTC: 20:00 UTC is 7am AEDT (summer) and 6am AEST (winter).
+#    MAILTO is who cron tells when a job fails: put your own address there.
+MAILTO=<your address>
+0 20 * * * /path/to/esmporium-scm-calibration-data/scripts/run-search.sh
+5 * * * * /path/to/esmporium-scm-calibration-data/scripts/run-download.sh
+```
+
+`run-search.sh` skips a day if the previous search is still running, and the
+download worker exits at once if another is running, so an hourly entry just keeps
+one worker going. Logs go to `logs/`; cron mails `MAILTO` the tail of the log when
+either fails. Once the email is right for everyone, add `--all` to the search line
+(`run-search.sh --all`).
+
+If a download fails, it waits (1 hour, 6 hours, 1 day, then 3 days between tries).
+Only after 5 failed rounds over at least 3 days, or straight away for a failure
+retrying cannot fix (gone from every mirror, needs credentials, wrong size), is it
+listed in the email as needing attention. `uv run scm-data download-retry` clears
+that, so the next worker tries everything again.
 
 ## Installation
 

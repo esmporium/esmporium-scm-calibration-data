@@ -6,10 +6,14 @@ Commands so far:
 - `use-cases`: list every table, use case and the searches each requirement compiles
   to. Offline.
 - `init-db`: create the database (if new) and migrate it to esmporium's schema.
-- `test-email`: send a sample email, to check the mail path end to end. By default
-  only to the first recipient, so testing does not fill everybody's inbox.
+- `test-email`: send a sample email, to check the mail path end to end.
+- `search`: search ESGF, resolve, and record what every use case concluded. Narrow it
+  with `--model`/`--project`/`--use-case` for a quick run; `--send` emails the report.
+- `report`: build the email for a recorded run from the database alone (no network),
+  and print it, save it (`--html`) or send it (`--send`).
 
-The daily search, report and download commands join this as they are built.
+Anything that sends email goes to the first recipient only, unless given `--all`
+(everyone) or `--to` (these addresses), so testing does not fill everybody's inbox.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from html import escape
 
 from local.emailing import EmailSettings, build_message, send_message
 from local.settings import Settings, load_env
-from local.use_cases import TABLE_GROUPS
+from local.use_cases import TABLE_GROUPS, all_use_cases
 
 logger = logging.getLogger("scm-data")
 
@@ -113,9 +117,7 @@ def _sample_text(now: str) -> str:
 def cmd_test_email(args: argparse.Namespace) -> int:
     """Send a sample email"""
     settings = Settings.from_env()
-    recipients = tuple(args.to) if args.to else settings.require_recipients()
-    if not args.to and not args.all:
-        recipients = recipients[:1]
+    recipients = _recipients(args, settings)
 
     now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M UTC")
     email_settings = EmailSettings.from_env()
@@ -134,6 +136,178 @@ def cmd_test_email(args: argparse.Namespace) -> int:
     send_message(email_settings, message)
     print(f"sent to {', '.join(recipients)}")
     return 0
+
+
+def _recipients(args: argparse.Namespace, settings: Settings) -> tuple[str, ...]:
+    """Who to send to: `--to`, or every recipient with `--all`, or the first only"""
+    if args.to:
+        return tuple(args.to)
+    recipients = settings.require_recipients()
+    return recipients if args.all else recipients[:1]
+
+
+def _send_report(args: argparse.Namespace, engine, run) -> None:
+    """Build the report for a run, then print, save and/or send it"""
+    from local.report import (  # noqa: PLC0415
+        build_report,
+        render_html,
+        render_text,
+        subject,
+    )
+
+    report = build_report(engine, run)
+    html, text = render_html(report), render_text(report)
+    if args.html:
+        args.html.write_text(html)
+        print(f"html written to {args.html}")
+    if not args.send:
+        print(text)
+        return
+
+    settings = Settings.from_env()
+    email_settings = EmailSettings.from_env()
+    recipients = _recipients(args, settings)
+    send_message(
+        email_settings,
+        build_message(
+            email_settings,
+            recipients=recipients,
+            subject=subject(report),
+            html=html,
+            text=text,
+        ),
+    )
+    print(f"sent to {', '.join(recipients)}")
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    """Search ESGF, resolve, record what every use case concluded, and report it"""
+    from local.database import open_engine  # noqa: PLC0415
+    from local.pipeline import narrowed, run_daily, scope_label  # noqa: PLC0415
+
+    settings = Settings.from_env()
+    every = all_use_cases()
+    keys = args.use_case or list(every)
+    use_cases = {
+        key: narrowed(every[key], models=args.model or (), projects=args.project or ())
+        for key in keys
+    }
+    scope = scope_label(models=args.model or (), projects=args.project or ())
+    if args.use_case:
+        scope += f";use_cases={'+'.join(sorted(keys))}"
+
+    engine = open_engine(settings.db_path)
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M")
+    run = run_daily(
+        engine,
+        use_cases,
+        scope=scope,
+        search=not args.no_search,
+        every_index=not args.first_index_only,
+        max_workers=args.workers,
+        reports_dir=settings.db_path.parent / "explanations" / stamp,
+    )
+    _send_report(args, engine, run)
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Build the email for a recorded run, from the database alone"""
+    from local.database import open_engine  # noqa: PLC0415
+    from local.snapshots import create_tables, get_run  # noqa: PLC0415
+
+    settings = Settings.from_env()
+    engine = open_engine(settings.db_path)
+    create_tables(engine)
+    run = get_run(engine, args.run)
+    if run is None:
+        print("no finished run in the database yet: run `scm-data search` first")
+        return 1
+
+    _send_report(args, engine, run)
+    return 0
+
+
+def cmd_download(args: argparse.Namespace) -> int:
+    """Download what the latest run (or `--run N`) chose, under the retry policy"""
+    from local.database import open_engine  # noqa: PLC0415
+    from local.downloading import (  # noqa: PLC0415
+        WorkerBusyError,
+        plan,
+        run_worker,
+        worker_lock,
+    )
+    from local.snapshots import create_tables, get_run  # noqa: PLC0415
+
+    settings = Settings.from_env()
+    roots = dict(settings.download_roots)
+    if not roots:
+        settings.require_download_root("CMIP6")  # raises, naming the setting
+    engine = open_engine(settings.db_path)
+    create_tables(engine)
+    run = get_run(engine, args.run)
+    if run is None:
+        print("no finished run in the database yet: run `scm-data search` first")
+        return 1
+
+    if args.dry_run:
+        to_fetch, held, skipped = plan(engine, run, roots)
+        size = sum(item.request.expected_size or 0 for item in to_fetch)
+        print(
+            f"run {run.id} ({run.scope}): {len(to_fetch)} file(s) to fetch now, "
+            f"{size / 1e9:.1f} GB; {len(held)} held back by the retry policy"
+        )
+        if skipped:
+            print(f"no download root set for: {', '.join(skipped)} (skipped)")
+        return 0
+
+    try:
+        with worker_lock(settings.db_path.parent / "download.lock"):
+            report = run_worker(
+                engine,
+                run,
+                roots,
+                max_hours=args.max_hours,
+                max_workers=args.workers,
+                per_data_node=args.per_node,
+            )
+    except WorkerBusyError as error:
+        print(f"{error}: not starting a second worker")
+        return 0
+
+    print(
+        f"run {run.id}: {report.fetched} fetched "
+        f"({report.bytes_fetched / 1e9:.1f} GB), "
+        f"{report.failed} failed, {report.held} held back"
+        + (" -- stopped for time" if report.stopped_for_time else "")
+    )
+    if report.skipped_projects:
+        print(f"no download root set for: {', '.join(report.skipped_projects)}")
+    return 0
+
+
+def cmd_download_retry(args: argparse.Namespace) -> int:
+    """Clear the retry policy so the next worker tries files again"""
+    from local.database import open_engine  # noqa: PLC0415
+    from local.downloading import retry_now  # noqa: PLC0415
+    from local.snapshots import create_tables  # noqa: PLC0415
+
+    engine = open_engine(Settings.from_env().db_path)
+    create_tables(engine)
+    n = retry_now(engine, args.file or None)
+    print(f"{n} file(s) will be tried again by the next download worker")
+    return 0
+
+
+def _add_send_options(parser: argparse.ArgumentParser) -> None:
+    from pathlib import Path  # noqa: PLC0415
+
+    parser.add_argument("--send", action="store_true", help="email the report")
+    parser.add_argument(
+        "--all", action="store_true", help="send to every EMAIL_RECIPIENTS address"
+    )
+    parser.add_argument("--to", action="append", help="send to this address instead")
+    parser.add_argument("--html", type=Path, help="also save the HTML here")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -160,6 +334,53 @@ def build_parser() -> argparse.ArgumentParser:
     )
     test_email.set_defaults(func=cmd_test_email)
 
+    search_ = commands.add_parser("search", help=cmd_search.__doc__)
+    search_.add_argument("--use-case", action="append", choices=list(all_use_cases()))
+    search_.add_argument("--model", action="append", help="only this model")
+    search_.add_argument(
+        "--project", action="append", choices=["CMIP5", "CMIP6", "CMIP7"]
+    )
+    search_.add_argument(
+        "--no-search",
+        action="store_true",
+        help="re-solve what the database holds, without searching ESGF",
+    )
+    search_.add_argument(
+        "--first-index-only",
+        action="store_true",
+        help="stop at the first index to answer (faster, may miss replicas)",
+    )
+    search_.add_argument("--workers", type=int, default=4)
+    _add_send_options(search_)
+    search_.set_defaults(func=cmd_search)
+
+    download = commands.add_parser("download", help=cmd_download.__doc__)
+    download.add_argument("--run", type=int, help="the run (default: the latest)")
+    download.add_argument(
+        "--max-hours", type=float, help="stop starting new batches after this long"
+    )
+    download.add_argument("--workers", type=int, default=8, help="files at once")
+    download.add_argument(
+        "--per-node", type=int, default=4, help="most files at once per data node"
+    )
+    download.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="say what would be fetched, fetch nothing",
+    )
+    download.set_defaults(func=cmd_download)
+
+    retry = commands.add_parser("download-retry", help=cmd_download_retry.__doc__)
+    retry.add_argument(
+        "--file", type=int, action="append", help="only this file id (default: all)"
+    )
+    retry.set_defaults(func=cmd_download_retry)
+
+    report = commands.add_parser("report", help=cmd_report.__doc__)
+    report.add_argument("--run", type=int, help="the run (default: the latest)")
+    _add_send_options(report)
+    report.set_defaults(func=cmd_report)
+
     return parser
 
 
@@ -171,7 +392,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
-    for noisy in ("httpx", "httpcore", "alembic"):
+    # esmporium.db.results_to_database logs, at INFO, every dataset whose search record
+    # repeats what an earlier one said (esmporium-11 in docs/esmporium-fixes.md).
+    for noisy in ("httpx", "httpcore", "alembic", "esmporium.db.results_to_database"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     return args.func(args)

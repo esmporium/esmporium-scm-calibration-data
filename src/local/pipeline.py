@@ -1,0 +1,355 @@
+"""
+The daily search: search, resolve, and record what each use case concluded
+
+```text
+search    every leaf of every requirement, CMIP5/6/7, saved with its files
+resolve   loop: solve -> find parents / find aux / enrich -> solve again,
+          until nothing is left to look up (or MAX_ROUNDS)
+record    every group's verdict, in our own tables (local.snapshots)
+```
+
+Nothing here downloads. What a run records is what the email reports, and what the
+download worker (step 4) will queue.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import logging
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from esmporium.db import (
+    DatabaseCatalogue,
+    build_header_read_health_selector,
+    enrich_by_id,
+    find_aux_by_id,
+)
+from esmporium.query import Query
+from esmporium.requirements import SolveResult, requirement, solve
+from sqlalchemy import Engine
+from sqlmodel import Session
+
+from local.esgf import (
+    AUX_LINKER,
+    HEADER_BUDGET,
+    DeferredSearchHealth,
+    aux_searcher,
+    http_client,
+    search_requirement,
+    search_selector,
+    walk_parents,
+)
+from local.snapshots import DailyRun, create_tables, record_run, start_run
+from local.use_cases import PROJECTS, UseCase
+
+logger = logging.getLogger(__name__)
+
+MAX_ROUNDS = 12
+"""How many solve -> look up rounds to allow before recording what we have"""
+
+
+def narrowed(
+    use_case: UseCase,
+    *,
+    models: Sequence[str] = (),
+    projects: Sequence[str] = (),
+) -> UseCase:
+    """
+    Get a use case limited to some models and/or projects, for a quick run
+
+    Parameters
+    ----------
+    use_case
+        The use case
+
+    models
+        Only these models, or every model if empty
+
+    projects
+        Only these projects, or every project if empty
+
+    Returns
+    -------
+    :
+        The same use case, its requirement narrowed and renamed
+    """
+    if not models and not projects:
+        return use_case
+
+    original = use_case.requirement
+    where: dict[str, object] = {
+        "project": tuple(projects) or PROJECTS,
+        "reporting_interval": "mon",
+    }
+    if models:
+        where["model"] = tuple(models)
+
+    return UseCase(
+        key=use_case.key,
+        requirement=requirement(
+            name=f"{original.name}-{scope_label(models=models, projects=projects)}",
+            tree=original.tree,
+            where=Query(**where),
+            group_by=original.group_by,
+            rank=original.rank,
+        ),
+        column=use_case.column,
+    )
+
+
+def scope_label(*, models: Sequence[str] = (), projects: Sequence[str] = ()) -> str:
+    """Name what a run was narrowed to, e.g. `full` or `models=MIROC6`"""
+    parts = []
+    if projects:
+        parts.append(f"projects={'+'.join(sorted(projects))}")
+    if models:
+        parts.append(f"models={'+'.join(sorted(models))}")
+    return ";".join(parts) or "full"
+
+
+def summarise(name: str, result: SolveResult) -> str:
+    """Summarise one solve in a line"""
+    waiting = Counter(group.status.value for group in result.couldnt_answer.values())
+    return (
+        f"{name}: satisfied={len(result.satisfied)} "
+        f"unsatisfied={len(result.unsatisfied)} ambiguous={len(result.ambiguous)} "
+        f"couldnt_answer={len(result.couldnt_answer)} {dict(waiting) or ''}"
+    )
+
+
+def solve_all(
+    engine: Engine, use_cases: Mapping[str, UseCase]
+) -> dict[str, SolveResult]:
+    """Solve every use case against the database"""
+    catalogue = DatabaseCatalogue(engine)
+    return {key: solve(uc.requirement, catalogue) for key, uc in use_cases.items()}
+
+
+def resolve(
+    engine: Engine,
+    use_cases: Mapping[str, UseCase],
+    *,
+    max_rounds: int = MAX_ROUNDS,
+    reports_dir: Path | None = None,
+) -> dict[str, SolveResult]:
+    """
+    Solve, look up whatever the solves say is missing, and solve again
+
+    Each input is tried once per run: one which could not be resolved (no node serves
+    its header, no aux published) would otherwise be asked for every round. Tomorrow's
+    run tries it again.
+
+    Parameters
+    ----------
+    engine
+        The database, holding the searches' results
+
+    use_cases
+        What to solve, by key
+
+    max_rounds
+        Most rounds before giving up and keeping what we have
+
+    reports_dir
+        If given, each use case's full explanation is written here, per round
+
+    Returns
+    -------
+    :
+        The final solve of each use case
+    """
+    observer = DeferredSearchHealth(engine)
+    tried_parents: set[int] = set()
+    tried_aux: set = set()
+    tried_enrich: set = set()
+
+    def fresh(inputs, tried: set) -> list:
+        new = [each for each in dict.fromkeys(inputs) if each not in tried]
+        tried.update(new)
+        return new
+
+    with http_client() as client:
+        results = solve_all(engine, use_cases)
+        for round_ in range(1, max_rounds + 1):
+            for key, result in results.items():
+                logger.info("round %d: %s", round_, summarise(key, result))
+            if reports_dir is not None:
+                write_explanations(reports_dir, results, f"round{round_:02d}")
+
+            parents = fresh(
+                sorted(
+                    i for r in results.values() for i in r.find_parents_by_id_inputs
+                ),
+                tried_parents,
+            )
+            aux = fresh(
+                (i for r in results.values() for i in r.find_aux_by_id_inputs),
+                tried_aux,
+            )
+            enrich = fresh(
+                (i for r in results.values() for i in r.enrich_by_id_inputs),
+                tried_enrich,
+            )
+            if not (parents or aux or enrich):
+                logger.info("resolve: settled after %d round(s)", round_)
+                break
+
+            # Read fresh every round: what the last round learnt orders this one.
+            selector = search_selector(engine)
+            header_selector = build_header_read_health_selector(engine)
+
+            if parents:
+                logger.info("round %d: parents of %d version(s)", round_, len(parents))
+                walk_parents(
+                    engine,
+                    parents,
+                    client=client,
+                    observer=observer,
+                    selector=selector,
+                    header_selector=header_selector,
+                )
+
+            if aux:
+                logger.info("round %d: aux for %d input(s)", round_, len(aux))
+                with Session(engine) as session:
+                    linked = find_aux_by_id(
+                        session,
+                        aux,
+                        linker=AUX_LINKER,
+                        selector=selector,
+                        client=client,
+                        api_call_observer=observer,
+                        searcher=aux_searcher(selector, client, observer),
+                    )
+                    session.commit()
+                observer.flush()
+                logger.info(
+                    "  found=%d none_found=%d ambiguous=%d",
+                    len(linked.found),
+                    len(linked.none_found),
+                    len(linked.ambiguous),
+                )
+
+            if enrich:
+                logger.info("round %d: enriching %d input(s)", round_, len(enrich))
+                with Session(engine) as session:
+                    report = enrich_by_id(
+                        session,
+                        enrich,
+                        client=client,
+                        selector=header_selector,
+                        header_budget=HEADER_BUDGET,
+                    )
+                    session.commit()
+                logger.info(
+                    "  rows=%s cannot_enrich=%d",
+                    dict(report.rows_written),
+                    len(report.cannot_enrich),
+                )
+
+            results = solve_all(engine, use_cases)
+        else:
+            logger.warning("resolve: still unsettled after %d rounds", max_rounds)
+
+    if reports_dir is not None:
+        write_explanations(reports_dir, results, "final")
+    for key, result in results.items():
+        logger.info("final: %s", summarise(key, result))
+
+    return results
+
+
+def write_explanations(
+    reports_dir: Path, results: Mapping[str, SolveResult], label: str
+) -> None:
+    """Write each use case's full explanation, for digging into one group"""
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    for key, result in results.items():
+        (reports_dir / f"{key}-{label}.txt").write_text(result.explain())
+
+
+def run_daily(  # noqa: PLR0913
+    engine: Engine,
+    use_cases: Mapping[str, UseCase],
+    *,
+    scope: str,
+    search: bool = True,
+    every_index: bool = True,
+    max_workers: int = 4,
+    reports_dir: Path | None = None,
+) -> DailyRun:
+    """
+    Search, resolve and record one run
+
+    Parameters
+    ----------
+    engine
+        The database
+
+    use_cases
+        What to run, by key (already narrowed, if this is a narrowed run)
+
+    scope
+        What the run was narrowed to; see [scope_label][(m).scope_label]
+
+    search
+        Whether to search ESGF first. `False` re-solves what the database already
+        holds, which is quick and useful when only the requirements changed.
+
+    every_index
+        Ask every search index, not only the first to answer
+
+    max_workers
+        Searches run at once
+
+    reports_dir
+        Where to write the solves' full explanations, if anywhere
+
+    Returns
+    -------
+    :
+        The finished run
+    """
+    create_tables(engine)
+    run = start_run(engine, scope, list(use_cases))
+    started = datetime.datetime.now(datetime.UTC)
+    unanswered: list[str] = []
+
+    if search:
+        observer = DeferredSearchHealth(engine)
+        with http_client() as client:
+            for key, use_case in use_cases.items():
+                logger.info("search: %s", key)
+                report = search_requirement(
+                    engine,
+                    use_case.requirement,
+                    client=client,
+                    observer=observer,
+                    every_index=every_index,
+                    max_workers=max_workers,
+                )
+                logger.info(
+                    "search: %s done, %d search(es), %d record(s), %d unanswered",
+                    key,
+                    report.n_searches,
+                    report.n_records,
+                    len(report.unanswered),
+                )
+                unanswered += [f"{key} {each}" for each in report.unanswered]
+
+    results = resolve(engine, use_cases, reports_dir=reports_dir)
+
+    run.complete = search and not unanswered
+    run.unanswered = json.dumps(unanswered)
+    run = record_run(engine, run, results, use_cases)
+    logger.info(
+        "run %d recorded (%s, complete=%s) in %s",
+        run.id,
+        scope,
+        run.complete,
+        datetime.datetime.now(datetime.UTC) - started,
+    )
+    return run

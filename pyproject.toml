@@ -44,6 +44,10 @@ esmporium = { git = "https://github.com/esmporium/esmporium.git", rev = "115123e
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
+filterwarnings = [
+    # From esmporium's migrations, reflecting its expression-based unique index.
+    "ignore:Skipped unsupported reflection of expression-based index:sqlalchemy.exc.SAWarning",
+]
 
 [tool.jupytext]
 formats = "ipynb,py:percent"
