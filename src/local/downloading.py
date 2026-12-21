@@ -61,7 +61,14 @@ from sqlalchemy import Engine
 from sqlmodel import Field, Session, col, select
 
 from local.esgf import http_client
-from local.snapshots import DailyRun, GroupResult, GroupStatus, LocalBase, get_results
+from local.snapshots import (
+    DailyRun,
+    GroupResult,
+    GroupStatus,
+    LocalBase,
+    get_results,
+    get_run,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -262,7 +269,10 @@ def plan(
         The database
 
     run
-        The run whose choices to download
+        The run whose choices to download, or `None` to follow the latest finished
+        run: checked before every batch, so a search finishing while the worker is
+        busy has its new datasets queued within one batch, not after the whole
+        backlog
 
     roots
         Where each project's data goes; projects without one are skipped
@@ -364,11 +374,13 @@ class WorkerReport:
     held: int = 0
     skipped_projects: list[str] = field(default_factory=list)
     stopped_for_time: bool = False
+    run_id: int | None = None
+    """The run whose choices were downloaded last"""
 
 
 def run_worker(  # noqa: PLR0913
     engine: Engine,
-    run: DailyRun,
+    run: DailyRun | None,
     roots: Mapping[str, Path],
     *,
     max_hours: float | None = None,
@@ -388,7 +400,10 @@ def run_worker(  # noqa: PLR0913
         The database
 
     run
-        The run whose choices to download
+        The run whose choices to download, or `None` to follow the latest finished
+        run: checked before every batch, so a search finishing while the worker is
+        busy has its new datasets queued within one batch, not after the whole
+        backlog
 
     roots
         Where each project's data goes
@@ -419,7 +434,14 @@ def run_worker(  # noqa: PLR0913
         selector = build_refreshing_data_node_health_selector(engine)
         observer = record_data_node_calls(engine)
         while True:
-            to_fetch, held, skipped = plan(engine, run, roots)
+            current = run if run is not None else get_run(engine)
+            if current is None:
+                break
+            if current.id != report.run_id:
+                if report.run_id is not None:
+                    logger.info("now following run %d", current.id)
+                report.run_id = current.id
+            to_fetch, held, skipped = plan(engine, current, roots)
             report.held = len(held)
             report.skipped_projects = skipped
             # Each file at most once per session: one which failed now waits.

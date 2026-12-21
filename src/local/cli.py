@@ -268,9 +268,10 @@ def cmd_download(args: argparse.Namespace) -> int:
 
     try:
         with worker_lock(settings.db_path.parent / "download.lock"):
+            # Without --run, follow the latest finished run batch by batch.
             report = run_worker(
                 engine,
-                run,
+                run if args.run is not None else None,
                 roots,
                 max_hours=args.max_hours,
                 max_workers=args.workers,
@@ -281,7 +282,7 @@ def cmd_download(args: argparse.Namespace) -> int:
         return 0
 
     print(
-        f"run {run.id}: {report.fetched} fetched "
+        f"run {report.run_id or run.id}: {report.fetched} fetched "
         f"({report.bytes_fetched / 1e9:.1f} GB), "
         f"{report.failed} failed, {report.held} held back"
         + (" -- stopped for time" if report.stopped_for_time else "")
