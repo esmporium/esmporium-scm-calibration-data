@@ -185,3 +185,16 @@ def test_plan_does_not_lock_itself(engine, tmp_path):
     to_fetch, held, skipped = plan(engine, run, {"CMIP6": tmp_path / "cmip6"})
     assert (to_fetch, held, skipped) == ([], [], [])
     assert download_status(engine, run).n_files == 0
+
+
+def test_status_reads_without_locking(engine, tmp_path):
+    from local.status import status_lines  # noqa: PLC0415
+
+    store(engine, "full", [row(model="MIROC6")])
+    text = "\n".join(status_lines(tmp_path / "test.sqlite", {}))
+
+    assert "run 1: full" in text
+    assert "tcr" in text
+    assert "1 satisfied" in text
+    assert "worker: not running" in text
+    assert "no DOWNLOAD_ROOT_CMIPx set" in text

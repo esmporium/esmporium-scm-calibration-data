@@ -46,3 +46,7 @@ init-db:  ## create and migrate the database
 .PHONY: test-email
 test-email:  ## send a sample email to the first recipient only
 	uv run scm-data test-email
+
+.PHONY: status
+status:  ## show recent runs, download progress and disk space (read-only)
+	uv run scm-data status

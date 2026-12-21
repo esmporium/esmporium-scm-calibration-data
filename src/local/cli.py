@@ -9,6 +9,9 @@ Commands so far:
 - `test-email`: send a sample email, to check the mail path end to end.
 - `search`: search ESGF, resolve, and record what every use case concluded. Narrow it
   with `--model`/`--project`/`--use-case` for a quick run; `--send` emails the report.
+- `status`: recent runs, download progress, worker, disk space. Read-only, so safe
+  to run at any time.
+- `download`: download what the latest run chose, under the retry policy.
 - `report`: build the email for a recorded run from the database alone (no network),
   and print it, save it (`--html`) or send it (`--send`).
 
@@ -247,8 +250,10 @@ def cmd_download(args: argparse.Namespace) -> int:
     create_tables(engine)
     run = get_run(engine, args.run)
     if run is None:
-        print("no finished run in the database yet: run `scm-data search` first")
-        return 1
+        # Not an error: the hourly cron entry runs this before the first search has
+        # finished, and should wait quietly rather than mail a failure every hour.
+        print("no finished run in the database yet: nothing to download")
+        return 0
 
     if args.dry_run:
         to_fetch, held, skipped = plan(engine, run, roots)
@@ -296,6 +301,15 @@ def cmd_download_retry(args: argparse.Namespace) -> int:
     create_tables(engine)
     n = retry_now(engine, args.file or None)
     print(f"{n} file(s) will be tried again by the next download worker")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    """Show recent runs, download progress and disk space (read-only, never blocks)"""
+    from local.status import status_lines  # noqa: PLC0415
+
+    settings = Settings.from_env()
+    print("\n".join(status_lines(settings.db_path, settings.download_roots)))
     return 0
 
 
@@ -375,6 +389,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--file", type=int, action="append", help="only this file id (default: all)"
     )
     retry.set_defaults(func=cmd_download_retry)
+
+    status = commands.add_parser("status", help=cmd_status.__doc__)
+    status.set_defaults(func=cmd_status)
 
     report = commands.add_parser("report", help=cmd_report.__doc__)
     report.add_argument("--run", type=int, help="the run (default: the latest)")
