@@ -150,7 +150,9 @@ def test_report_renders(engine):
             row(model="MIROC6"),
             row(model="ACCESS-CM2"),
             row(
-                model="X", status=GroupStatus.COULDNT_ANSWER, reason="needs_enrichment"
+                model="X",
+                status=GroupStatus.COULDNT_ANSWER,
+                reason="needs_enrichment; tas: #3 ('CMIP6.a.b', v20190101) needs it",
             ),
         ],
     )
@@ -164,8 +166,11 @@ def test_report_renders(engine):
     lines = text.splitlines()
     total = lines.index("CLIMATE RESPONSE: ECS, TCR, TCRE AND ZEC") + 2
     assert lines[total].startswith("Total")
-    assert "X r1i1p1f1 (CMIP6): needs_enrichment" in text
+    assert "X | r1i1p1f1 | CMIP6 | TCR | time information unreadable | " in text
 
+    assert text.splitlines()[text.splitlines().index("COULD NOT CHECK") + 2].endswith(
+        "| CMIP6.a.b"
+    )
     html = render_html(report)
     assert html.index("Total") < html.index("ACCESS-CM2 <span")
     assert get_results(engine, run.id)

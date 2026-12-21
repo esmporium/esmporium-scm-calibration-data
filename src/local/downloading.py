@@ -472,6 +472,30 @@ def run_worker(  # noqa: PLR0913
 
 
 @dataclass
+class FailingVersion:
+    """One dataset version of a satisfied group which a person needs to look at"""
+
+    dataset_id: str
+    """The ESGF dataset id, e.g. `CMIP6.CMIP.MIROC.MIROC6.piControl...Amon.tas.gn`"""
+
+    experiment: str
+    variable: str
+    n_files: int
+    n_failing: int
+    """Files needing attention; 0 when the problem is that no files are recorded"""
+
+    reasons: list[str] = field(default_factory=list)
+    data_nodes: list[str] = field(default_factory=list)
+    since: datetime.datetime | None = None
+    """When its first file started failing"""
+
+    @property
+    def no_files(self) -> bool:
+        """Whether the search recorded no file URLs for it at all"""
+        return self.n_files == 0
+
+
+@dataclass
 class GroupDownload:
     """Where one satisfied group's files have got to"""
 
@@ -480,14 +504,12 @@ class GroupDownload:
     n_done: int = 0
     n_waiting: int = 0
     n_attention: int = 0
-    versions_without_files: int = 0
-    reasons: list[str] = field(default_factory=list)
-    data_nodes: list[str] = field(default_factory=list)
+    failing: list[FailingVersion] = field(default_factory=list)
 
     @property
     def needs_attention(self) -> bool:
         """Whether a person has to look at this group's download"""
-        return self.n_attention > 0 or self.versions_without_files > 0
+        return bool(self.failing)
 
 
 @dataclass
@@ -538,19 +560,70 @@ def download_status(engine: Engine, run: DailyRun) -> DownloadStatusReport:
             .join(Download, col(Download.file_id) == col(File.id), isouter=True)
             .where(col(File.dataset_version_id).in_(all_ids))
         ).all()
+        described = {
+            version_id: (id_ps, experiment, variable)
+            for version_id, id_ps, experiment, variable in session.exec(
+                select(
+                    DatasetVersion.id,
+                    Dataset.id_project_specific,
+                    Dataset.experiment,
+                    Dataset.variable,
+                )
+                .join(Dataset, col(Dataset.id) == col(DatasetVersion.dataset_id))
+                .where(col(DatasetVersion.id).in_(all_ids))
+            ).all()
+        }
         retries = {r.file_id: r for r in session.exec(select(DownloadRetry)).all()}
 
     by_version: dict[int, list[tuple[int, int, str | None]]] = {}
     for file_id, version_id, size, status in files:
         by_version.setdefault(version_id, []).append((file_id, size or 0, status))
 
-    def summarise(ids: Sequence[int]) -> tuple[int, int, int, int, int, int, int]:
-        n = done = waiting = attention = no_files = size_all = size_done = 0
+    def failing_version(version_id: int) -> FailingVersion | None:
+        entries = by_version.get(version_id, [])
+        id_ps, experiment, variable = described.get(
+            version_id, (f"#{version_id}", "", "")
+        )
+        if not entries:
+            return FailingVersion(
+                dataset_id=id_ps,
+                experiment=experiment,
+                variable=variable,
+                n_files=0,
+                n_failing=0,
+                reasons=["the search recorded no file URLs for it"],
+            )
+        stuck = [
+            retries[file_id]
+            for file_id, _, status in entries
+            if status != DownloadStatus.DONE
+            and file_id in retries
+            and retries[file_id].needs_attention
+        ]
+        if not stuck:
+            return None
+        failing = FailingVersion(
+            dataset_id=id_ps,
+            experiment=experiment,
+            variable=variable,
+            n_files=len(entries),
+            n_failing=len(stuck),
+            since=min(_aware(each.first_failed_at) for each in stuck),
+        )
+        for each in stuck:
+            if each.reason and each.reason not in failing.reasons:
+                failing.reasons.append(each.reason)
+            for node in json.loads(each.data_nodes):
+                if node not in failing.data_nodes:
+                    failing.data_nodes.append(node)
+        return failing
+
+    failing_by_version = {v: failing_version(v) for v in all_ids}
+
+    def count(ids: Sequence[int]) -> tuple[int, int, int, int, int, int]:
+        n = done = waiting = attention = size_all = size_done = 0
         for version_id in ids:
-            entries = by_version.get(version_id, [])
-            if not entries:
-                no_files += 1
-            for file_id, size, status in entries:
+            for file_id, size, status in by_version.get(version_id, []):
                 n += 1
                 size_all += size
                 if status == DownloadStatus.DONE:
@@ -561,25 +634,16 @@ def download_status(engine: Engine, run: DailyRun) -> DownloadStatusReport:
                         attention += 1
                     else:
                         waiting += 1
-        return n, done, waiting, attention, no_files, size_all, size_done
+        return n, done, waiting, attention, size_all, size_done
 
     groups = []
     for row in rows:
         ids = json.loads(row.version_ids)
-        n, done, waiting, attention, no_files, _, _ = summarise(ids)
-        group = GroupDownload(row, n, done, waiting, attention, no_files)
-        for version_id in ids:
-            for file_id, _, _ in by_version.get(version_id, []):
-                retry = retries.get(file_id)
-                if retry is not None and retry.needs_attention:
-                    if retry.reason and retry.reason not in group.reasons:
-                        group.reasons.append(retry.reason)
-                    for node in json.loads(retry.data_nodes):
-                        if node not in group.data_nodes:
-                            group.data_nodes.append(node)
-        groups.append(group)
+        n, done, waiting, attention, _, _ = count(ids)
+        failing = [f for v in ids if (f := failing_by_version.get(v)) is not None]
+        groups.append(GroupDownload(row, n, done, waiting, attention, failing))
 
-    n, done, waiting, attention, _, size_all, size_done = summarise(all_ids)
+    n, done, waiting, attention, size_all, size_done = count(all_ids)
     return DownloadStatusReport(
         groups=groups,
         n_files=n,
