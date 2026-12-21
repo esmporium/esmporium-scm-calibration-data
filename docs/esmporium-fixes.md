@@ -261,6 +261,14 @@ solve again, trying each input once per run. A `resolve(engine, requirement, ...
   searches) *before* opening the write transaction, then write in one short one.
   Agreed design for the file-access processor (2026-12-22):
 
+  Two kinds of id, kept apart below. The **ESGF id** is the string ESGF assigns,
+  `<instance_id>|<data_node>`, e.g.
+  `CMIP6.CMIP.MIROC.MIROC6.piControl.r1i1p1f1.Amon.tas.gn.v20181212|esgf-data02.diasjp.net`
+  (one per copy of a dataset version): `doc.esgf_doc_id` and `file_doc.dataset_id`
+  in the pseudocode. The **row id** is our database's integer key for a
+  `DatasetVersion`, assigned when the row is saved: `row` / `rows` in the
+  pseudocode. Matching is by ESGF id; row ids appear only in step 3.
+
   How files are matched now: a Solr File document's `dataset_id` is exactly the
   dataset document's `id` (`<instance_id>|<data_node>`, kept as
   `ParsedDocument.esgf_doc_id`), and requests are narrowed by the facade's
