@@ -1,0 +1,11 @@
+# Changes here will be overwritten by Copier
+_commit: v0.6.1
+_src_path: https://gitlab.com/openscm/copier-basic-python-repository
+email: anna.zehrung@unimelb.edu.au
+local_src: true
+name: Anna Zehrung
+notebooks: true
+package_manager: uv
+project_description_short: Calibration data for simple climate models derived from
+    Earth System Model output
+project_url: https://github.com/esmporium/esmporium-scm-calibration-data

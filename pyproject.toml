@@ -1,0 +1,53 @@
+[project]
+authors = [
+    { name = "Anna Zehrung", email = "anna.zehrung@unimelb.edu.au"},
+]
+requires-python = ">=3.10"
+dependencies = [
+    "pre-commit>=3.3.1",
+    "jupyterlab>=4.0.0",
+    "jupytext>=1.15.2",
+]
+name = "local"
+version = "0.1.0"
+description = "Calibration data for simple climate models derived from Earth System Model output"
+readme = "README.md"
+
+[build-system]
+requires = ["uv_build>=0.8.7,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-include = [
+    "src/local"
+]
+
+[tool.uv]
+package = true
+
+[tool.jupytext]
+formats = "ipynb,py:percent"
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "D",
+    "PL",
+    "TRY",
+    "NPY",
+    "RUF",
+    "UP",
+    "S",
+]
+unfixable = [ ]
+ignore = [
+    "D200",
+    "D400",
+    "UP007",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
