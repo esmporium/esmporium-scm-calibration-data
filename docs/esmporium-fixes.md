@@ -259,8 +259,61 @@ solve again, trying each input once per run. A `resolve(engine, requirement, ...
   (here, the download worker) for as long.
 - **Fix wanted:** fetch the file lists (and, in the lookups, headers and parent
   searches) *before* opening the write transaction, then write in one short one.
-  Failing that, a processor-level lock inside `search` so parallel workers queue in
-  Python rather than on SQLite's timeout.
+  Agreed design for the file-access processor (2026-12-22):
+
+  How files are matched now: a Solr File document's `dataset_id` is exactly the
+  dataset document's `id` (`<instance_id>|<data_node>`, kept as
+  `ParsedDocument.esgf_doc_id`), and requests are narrowed by the facade's
+  `file_attribution_facets` (CMIP5: `variable`; CMIP6/7: none). The database row id
+  enters only through `SolrFileBatch.dataset_version_id_by_dataset_id`, the one reason
+  ingest must come first. `IngestedDocument.versions[i]` is guaranteed to be the row
+  of `parsed.datasets[i]`, so positions can stand in for row ids until after ingest.
+
+  ```python
+  # slot = (attribution key, ESGF dataset id); attribution key = the values of
+  # facade.file_attribution_facets, so nothing here names a facet.
+
+  # 1. plan, no database
+  positions_by_slot = defaultdict(list)        # slot -> [(doc_index, dataset_index)]
+  for d, doc in enumerate(parsed_docs):
+      for i, facets in enumerate(doc.datasets):
+          key = tuple((f, getattr(facets, f)) for f in facade.file_attribution_facets)
+          positions_by_slot[(key, doc.esgf_doc_id)].append((d, i))
+  batches = one request per attribution key (chunked by batch_size), as today
+
+  # 2. fetch, no database, nothing written
+  answers = []
+  for batch in batches:
+      for page in all_pages(batch.request):    # any failure raises: save nothing
+          for file_doc in page:
+              answers.append(((batch.key, file_doc.dataset_id), file_doc))
+
+  # 3. write, one short transaction
+  ingested = ingest_parsed_documents(session, parsed_docs)
+  row_by_slot = {}
+  for slot, positions in positions_by_slot.items():
+      rows = {flushed_id(ingested[d].versions[i]) for d, i in positions}
+      if len(rows) > 1:
+          raise AmbiguousFileAttributionError(...)   # facets too few; rolls back
+      row_by_slot[slot] = rows.pop()
+  for slot, file_doc in answers:
+      if slot in row_by_slot:                  # else: unasked-for, skip as today
+          save_data_access_payload(session, row_by_slot[slot], file_doc.payload)
+  session.commit()
+  ```
+
+  - A file request failing part way: **save nothing** for that page (decided
+    2026-12-22). A dataset with a partial file list is worse than one not yet known;
+    the next search tries again.
+  - Keep `facade.file_search_api()` as the up-front check, batch size, and paging.
+  - Tests: a CMIP5 page with several variables under one ESGF id; a fake facade
+    whose `file_attribution_facets` is `()` on a CMIP5-shaped document must raise
+    `AmbiguousFileAttributionError`; a failure on a later page writes nothing; a
+    repeated document on one page is fine (same row).
+  - The lookups (`find_parents_by_id`, `find_aux_by_id`, `enrich_by_id`) want the same
+    shape: gather over the network first, write once.
+  - Separately: plain reads should not take `BEGIN IMMEDIATE`, so a reader never
+    waits on, or blocks, the writer.
 - **Our workaround:** `SEARCH_WRITE_LOCK` in `src/local/esgf.py` serialises our
   processor; `BUSY_TIMEOUT_MS` in `src/local/database.py` raises the busy timeout to an
   hour so the download worker can wait out a long parent walk.
