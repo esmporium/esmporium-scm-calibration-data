@@ -33,9 +33,10 @@ Opened in esmporium as a stack on #104. See esmporium's
 | 9 | [#108](https://github.com/esmporium/esmporium/pull/108) 19e | open. Skips an index after 3 failed calls and no success in the last day; both are settings |
 | 6 | not opened | **we owe evidence**: measured on the cited ACCESS-CM2 files, a header took 1 request and header + time bounds 7-11, within today's 8/32. Which read actually ran out? |
 | 7 | not for esmporium yet | **built here first** (decided 2026-12-21): our own retry/escalation policy beside esmporium's `Download` table. Moved upstream later only if it proves general. The one esmporium behaviour it has to work around is GIVEN_UP being re-queued by `queue_downloads`. |
-| **12** | not opened | **new, high: blocks every CMIP7 lineage.** See item 12 below for a 2-minute reproduction |
+| 12 | esmporium branch `cmip7-stac-only-19f` (on 19e, not yet committed) | fixed there: NCI's Solr index was in the CMIP7 pool and answered fast and empty, so the health selector ranked it first and the parent search read its empty answer as "not on ESGF"; the CMIP7 pool is now ESGF-NG only. **Our workaround until we pin to it:** our selector sends CMIP7 queries to `search.east`/`search.west` only. With it, CMIP7 ACCESS-ESM1-6 TCR and ECS are satisfied (2026-12-21) |
 | 13 | not opened | low: a stored AMBIGUOUS aux link is not asked about again, so a better linker never gets to re-link it |
-| 2, 8, 10, 11 | not opened | still to do |
+| 10 | here | our resolve loop now allows each lookup twice per run (`TRIES_PER_RUN`): enrichment can write a `global_attributes` parent row that outranks a walk's `search_record` row, so a version needs walking again, and the new link's branch point needs enriching again |
+| 2, 8, 11 | not opened | still to do |
 
 ## Priority order
 

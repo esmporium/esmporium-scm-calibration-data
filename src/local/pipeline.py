@@ -50,6 +50,19 @@ logger = logging.getLogger(__name__)
 MAX_ROUNDS = 12
 """How many solve -> look up rounds to allow before recording what we have"""
 
+TRIES_PER_RUN = 2
+"""
+How many times one run may look up the same thing (a parent walk, an aux link, an
+enrichment)
+
+Twice rather than once because the steps feed each other: enrichment can record
+parent facts from a file's global attributes which outrank what a walk resolved, so
+the version needs walking again; and the re-walk links a parent whose branch point
+then needs enriching again (found 2026-12-21 on CMIP7 ACCESS-ESM1-6 TCR). Anything
+which genuinely cannot be resolved costs at most double, and is tried again
+tomorrow.
+"""
+
 
 def narrowed(
     use_case: UseCase,
@@ -138,9 +151,9 @@ def resolve(
     """
     Solve, look up whatever the solves say is missing, and solve again
 
-    Each input is tried once per run: one which could not be resolved (no node serves
-    its header, no aux published) would otherwise be asked for every round. Tomorrow's
-    run tries it again.
+    Each input is tried at most `TRIES_PER_RUN` times per run: one which cannot be
+    resolved (no node serves its header, no aux published) would otherwise be asked
+    for every round. Tomorrow's run tries it again.
 
     Parameters
     ----------
@@ -162,12 +175,12 @@ def resolve(
         The final solve of each use case
     """
     observer = DeferredSearchHealth(engine)
-    tried_parents: set[int] = set()
-    tried_aux: set = set()
-    tried_enrich: set = set()
+    tried_parents: Counter = Counter()
+    tried_aux: Counter = Counter()
+    tried_enrich: Counter = Counter()
 
-    def fresh(inputs, tried: set) -> list:
-        new = [each for each in dict.fromkeys(inputs) if each not in tried]
+    def fresh(inputs, tried: Counter) -> list:
+        new = [each for each in dict.fromkeys(inputs) if tried[each] < TRIES_PER_RUN]
         tried.update(new)
         return new
 

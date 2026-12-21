@@ -112,9 +112,24 @@ class DeferredSearchHealth:
             self._write(call)
 
 
+ESGF_NG_HOSTS = frozenset({"search.east.esgf.io", "search.west.esgf.io"})
+"""The ESGF-NG (STAC) indexes, the only ones which hold CMIP7"""
+
+
+def _cmip7_only(canonical) -> bool:
+    """Whether a query asks for CMIP7 and nothing else"""
+    projects = tuple(getattr(canonical, "project", ()) or ())
+    return bool(projects) and set(projects) == {"CMIP7"}
+
+
 def search_selector(engine: Engine):
     """
     Get esmporium's health selector, minus the indexes which have never answered
+
+    WORKAROUND(esmporium-12): CMIP7 queries go to the ESGF-NG indexes only. NCI's
+    Solr index is in esmporium's CMIP7 pool and answers CMIP7 queries fast and
+    empty, so it ranks first, and a parent search took its empty answer as "not on
+    ESGF" (fixed upstream on esmporium branch cmip7-stac-only-19f).
 
     WORKAROUND(esmporium-9): the health selector orders indexes by response time but
     still asks every one. An index which has failed at least `DEAD_AFTER_CALLS` calls
@@ -139,6 +154,8 @@ def search_selector(engine: Engine):
         while (facade := ranked(canonical, underlying)) is not None:
             underlying += 1
             if facade.search_api.host in dead:
+                continue
+            if _cmip7_only(canonical) and facade.search_api.host not in ESGF_NG_HOSTS:
                 continue
             if alive == attempt:
                 return facade
