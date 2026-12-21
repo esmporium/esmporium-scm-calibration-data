@@ -198,3 +198,15 @@ def test_status_reads_without_locking(engine, tmp_path):
     assert "1 satisfied" in text
     assert "worker: not running" in text
     assert "no DOWNLOAD_ROOT_CMIPx set" in text
+
+
+def test_waits_an_hour_for_the_write_lock(engine):
+    # esmporium's default of five minutes killed the first full searches.
+    from sqlalchemy import text  # noqa: PLC0415
+
+    from local.database import BUSY_TIMEOUT_MS  # noqa: PLC0415
+
+    with engine.connect() as connection:
+        assert connection.execute(text("PRAGMA busy_timeout")).scalar() == (
+            BUSY_TIMEOUT_MS
+        )

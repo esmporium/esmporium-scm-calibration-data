@@ -25,6 +25,7 @@ import argparse
 import datetime
 import logging
 import sys
+import traceback
 from collections.abc import Sequence
 from html import escape
 
@@ -201,17 +202,45 @@ def cmd_search(args: argparse.Namespace) -> int:
 
     engine = open_engine(settings.db_path)
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M")
-    run = run_daily(
-        engine,
-        use_cases,
-        scope=scope,
-        search=not args.no_search,
-        every_index=not args.first_index_only,
-        max_workers=args.workers,
-        reports_dir=settings.db_path.parent / "explanations" / stamp,
-    )
+    try:
+        run = run_daily(
+            engine,
+            use_cases,
+            scope=scope,
+            search=not args.no_search,
+            every_index=not args.first_index_only,
+            max_workers=args.workers,
+            reports_dir=settings.db_path.parent / "explanations" / stamp,
+        )
+    except Exception:
+        if args.send:
+            _send_failure(settings, scope, traceback.format_exc())
+        raise
     _send_report(args, engine, run)
     return 0
+
+
+def _send_failure(settings: Settings, scope: str, trace: str) -> None:
+    """Tell the first recipient that the search died, rather than staying silent"""
+    tail = "\n".join(trace.splitlines()[-40:])
+    text = (
+        f"The search ({scope}) failed, so there is no report today.\n"
+        "The full log is in logs/ on the server.\n\n" + tail
+    )
+    try:
+        email_settings = EmailSettings.from_env()
+        send_message(
+            email_settings,
+            build_message(
+                email_settings,
+                recipients=settings.require_recipients()[:1],
+                subject="search FAILED",
+                html=f"<pre>{escape(text)}</pre>",
+                text=text,
+            ),
+        )
+    except Exception:
+        logger.exception("could not send the failure email either")
 
 
 def cmd_report(args: argparse.Namespace) -> int:

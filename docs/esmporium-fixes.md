@@ -43,6 +43,7 @@ Opened in esmporium as a stack on #104. See esmporium's
 | # | What | Blocks us? | Priority |
 |---|---|---|---|
 | 1 | SQLite deadlock: file-access processor + search-health observer | worked around | **high**: a trap for every user |
+| 14 | file-access processor holds the write lock through its HTTP requests | worked around | **high**: parallel searches die with "database is locked" |
 | 3 | `find_parents_by_id` is all-or-nothing | worked around, slowly | **high** |
 | 4 | `find_aux_by_id`'s default searcher saves no files | worked around | **high**: linked aux silently never downloads |
 | 7 | GIVEN_UP re-queued; no retry wait or escalation | built in this repository (step 4) | here, not esmporium, for now |
@@ -242,3 +243,24 @@ solve again, trying each input once per run. A `resolve(engine, requirement, ...
   `relink`); it is just never asked.
 - **Our workaround:** none needed yet. Our server database starts fresh with the
   better linker. A database kept across a linker change would need a manual relink.
+
+## 14. The file-access processor holds SQLite's write lock through its HTTP requests
+
+- **What happens:** `build_result_processor_with_file_access` ingests a page of results
+  (taking the write lock, `BEGIN IMMEDIATE`) and then, in the same transaction, fetches
+  every dataset's file list over HTTP before committing. For a large page that is
+  minutes. `search(..., max_workers=4)` runs several of these at once, so the others
+  wait on the lock, and after `busy_timeout` (five minutes by default) fail with
+  `sqlite3.OperationalError: database is locked`, killing the whole search.
+  Seen 2026-12-21 on the server: both full searches died this way, after 31 and 17
+  minutes. The three-model local runs never hit it (small pages).
+  `find_parents_by_id`, `find_aux_by_id` and `enrich_by_id` take a caller's session and
+  hold the lock through their HTTP the same way, which blocks any other process
+  (here, the download worker) for as long.
+- **Fix wanted:** fetch the file lists (and, in the lookups, headers and parent
+  searches) *before* opening the write transaction, then write in one short one.
+  Failing that, a processor-level lock inside `search` so parallel workers queue in
+  Python rather than on SQLite's timeout.
+- **Our workaround:** `SEARCH_WRITE_LOCK` in `src/local/esgf.py` serialises our
+  processor; `BUSY_TIMEOUT_MS` in `src/local/database.py` raises the busy timeout to an
+  hour so the download worker can wait out a long parent walk.

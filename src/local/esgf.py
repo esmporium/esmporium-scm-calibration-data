@@ -72,6 +72,18 @@ the lowest variant, so candidates from several other variants of one model grid 
 not tie (see `LowestVariantFirst`).
 """
 
+SEARCH_WRITE_LOCK = threading.Lock()
+"""
+WORKAROUND(esmporium-14): one search thread at a time writes its results
+
+The file-access processor holds SQLite's write lock (`BEGIN IMMEDIATE`) from storing
+a page of results until it has fetched every file list for that page over HTTP,
+which for a large page takes minutes. Searches run in parallel threads, so the others
+waited on that lock until SQLite gave up: both full searches of 2026-12-21 died with
+"database is locked". Waiting on this lock instead never times out; the searches
+themselves still run in parallel.
+"""
+
 PARENT_CHUNK = 50
 """Versions per parent walk, so one failure costs at most this many retries"""
 
@@ -234,8 +246,9 @@ def search_requirement(  # noqa: PLR0913
             )
 
             def processor(facade, parsed_documents) -> None:
-                inner(facade, parsed_documents)  # commits
-                observer.flush()
+                with SEARCH_WRITE_LOCK:
+                    inner(facade, parsed_documents)  # commits
+                    observer.flush()
 
             yield processor
 
