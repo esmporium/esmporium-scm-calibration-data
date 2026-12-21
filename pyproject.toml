@@ -2,16 +2,22 @@
 authors = [
     { name = "Anna Zehrung", email = "anna.zehrung@unimelb.edu.au"},
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "pre-commit>=3.3.1",
     "jupyterlab>=4.0.0",
     "jupytext>=1.15.2",
+    # What the daily search, email and download jobs need
+    "esmporium[headers,calendars]",
+    "python-dotenv>=1.0.0",
 ]
 name = "local"
 version = "0.1.0"
 description = "Calibration data for simple climate models derived from Earth System Model output"
 readme = "README.md"
+
+[project.scripts]
+scm-data = "local.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.8.7,<0.9.0"]
@@ -22,8 +28,22 @@ source-include = [
     "src/local"
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=8.3.4",
+    "pytest-regressions>=2.11.0",
+]
+
 [tool.uv]
 package = true
+
+[tool.uv.sources]
+# Pinned to an exact commit so nothing changes under us until we choose to bump it.
+# 115123e is the head of esmporium PR #104 (aux-fixes-18c), the top of the stack.
+esmporium = { git = "https://github.com/esmporium/esmporium.git", rev = "115123ea4319454fe312b88c3361b6488441b7f2" }
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib"]
 
 [tool.jupytext]
 formats = "ipynb,py:percent"
@@ -51,3 +71,6 @@ ignore = [
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "D", "PLR2004"]

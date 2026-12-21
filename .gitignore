@@ -140,3 +140,13 @@ dmypy.json
 
 # Mac stuff
 *.DS_Store
+
+# --- This repository's own -------------------------------------------------------
+# Secrets and machine-specific settings. Never commit this: if a password is ever
+# committed, rotate it rather than rewriting history.
+.env
+# The database and logs live on the machine that runs the jobs, not in git.
+dbs/*
+!dbs/.gitkeep
+logs/
+*.lock

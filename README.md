@@ -21,6 +21,58 @@ on your repository where you're up to. Some suggested options:
 
 - prototype: the project is just starting up and the code is all prototype
 
+## What this does
+
+Every day, searches ESGF (CMIP5, CMIP6 and CMIP7) for the data our simple climate
+model calibration needs, emails what is available, and downloads it. It is a
+deployment of [esmporium](https://github.com/esmporium/esmporium), pinned to an
+exact commit in `pyproject.toml`; it replaces CMIP-Output-Tracking for this purpose.
+
+Searching and downloading are **decoupled**:
+
+- the **daily search** (cron) searches, solves each requirement, records which
+  model-variants satisfy it, queues what is new for download and sends one email. It
+  never waits on a download;
+- the **download worker** (cron, hourly, behind a lock) works through the queue and
+  records every file's outcome. It never sends email;
+- the **report** can be rebuilt from the database alone, without searching, which is
+  how the email's formatting is iterated on.
+
+The email has three parts: what changed since yesterday at the top, one table per
+group of use cases in the middle (rows are models, CMIP7 first, then CMIP6, then
+CMIP5; a `Total` row first; each cell the number of variants satisfying, after search
+rather than after download), and at the bottom the model-variants which satisfy the
+requirements but could not be downloaded and need a person to look at them.
+
+What is searched for, and which table each use case is counted in, is all in
+[`src/local/use_cases.py`](src/local/use_cases.py).
+
+Build status:
+
+- [x] scaffold: esmporium pin, use cases, settings, email
+- [ ] daily search, solve snapshots and the email
+- [ ] download worker and its retry policy
+- [ ] cron on the server
+
+## Usage
+
+```sh
+make virtual-environment
+cp .env.example .env    # then fill it in: mail settings, recipients, paths
+uv run scm-data --help
+```
+
+| command | what it does |
+| --- | --- |
+| `make use-cases` | list every table and use case, and the searches each compiles to (offline) |
+| `make init-db` | create the database and migrate it to esmporium's schema |
+| `make test-email` | send a sample email to the **first** recipient only (`--all` for everyone, `--to` to override, `--dry-run` to print) |
+| `make test` | run the tests |
+
+`.env` is git-ignored and must stay that way. For Gmail, `SMTP_PASSWORD` is an app
+password (16 characters, no spaces); the values from CMIP-Output-Tracking's `.env`
+can be copied across.
+
 ## Installation
 
 We do all our environment management using [uv](https://docs.astral.sh/uv/).

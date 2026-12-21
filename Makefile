@@ -30,3 +30,19 @@ pre-commit:  ## run pre-commit on all files in the repository
 virtual-environment:  ## update virtual environment, create a new one if it doesn't already exist
 	uv sync
 	uv run pre-commit install
+
+.PHONY: test
+test:  ## run the tests
+	uv run pytest tests
+
+.PHONY: use-cases
+use-cases:  ## list every table, use case and the searches each compiles to
+	uv run scm-data -v use-cases
+
+.PHONY: init-db
+init-db:  ## create and migrate the database
+	uv run scm-data init-db
+
+.PHONY: test-email
+test-email:  ## send a sample email to the first recipient only
+	uv run scm-data test-email
