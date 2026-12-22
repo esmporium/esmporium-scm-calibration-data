@@ -26,7 +26,7 @@ fix. See esmporium's `docs/further-background/deployment-fixes-19.md`.
 
 | # | State at a219ba6 | Our code now |
 |---|---|---|
-| 1 | the file-access processor no longer holds the lock while it searches | `DeferredSearchHealth` kept, retagged 14: the lookups still search inside a caller's write transaction |
+| 1 | 19a: the parent and aux lookups commit before each search request; its file-access half was replaced by 19g | `DeferredSearchHealth` deleted: no search request is made inside a transaction any more, so search-health records are written directly |
 | 3 | an unreadable version is set aside (`without_facts`); any other failure still fails the walk | chunked walk kept as a cheap safety net, no longer marked a workaround |
 | 4 | `find_aux_by_id`'s default searcher saves files | our aux searcher deleted |
 | 5 | `SameModelGrid()` has a default ranking | our `AUX_LINKER` kept: it adds `LowestVariantFirst` after esmporium's ranking |
@@ -34,7 +34,7 @@ fix. See esmporium's `docs/further-background/deployment-fixes-19.md`.
 | 7 | built here | here |
 | 9 | the health selector skips an index after repeated failures | our dead-index filter deleted |
 | 12 | the CMIP7 pool is ESGF-NG only | our CMIP7 filter deleted |
-| 14 | processor: plan, fetch, then one short write | `SEARCH_WRITE_LOCK` deleted; `BUSY_TIMEOUT_MS` kept for the lookups. Still open: the lookups, and plain reads taking `BEGIN IMMEDIATE` |
+| 14 | 19g: processor plans, fetches, then writes once | `SEARCH_WRITE_LOCK` deleted; `BUSY_TIMEOUT_MS` kept. Still open: **header reads** (in the parent walk's `ensure_parent_facts`, and `enrich_by_id`) happen inside a transaction, so hold the lock through HTTP; the header-read health recorder would deadlock if passed into them (19a's note); plain reads take `BEGIN IMMEDIATE` |
 | 10 | here (`TRIES_PER_RUN`) | here |
 | 2, 8, 11, 13 | not opened | |
 
@@ -42,8 +42,8 @@ fix. See esmporium's `docs/further-background/deployment-fixes-19.md`.
 
 | # | What | Blocks us? | Priority |
 |---|---|---|---|
-| 1 | SQLite deadlock: file-access processor + search-health observer | worked around | **high**: a trap for every user |
-| 14 | file-access processor holds the write lock through its HTTP requests | worked around | **high**: parallel searches die with "database is locked" |
+| 1 | SQLite deadlock: file-access processor + search-health observer | fixed (19a, 19g) | done |
+| 14 | file-access processor holds the write lock through its HTTP requests | processor fixed (19g); header reads still hold it | **high** for the header reads |
 | 3 | `find_parents_by_id` is all-or-nothing | worked around, slowly | **high** |
 | 4 | `find_aux_by_id`'s default searcher saves no files | worked around | **high**: linked aux silently never downloads |
 | 7 | GIVEN_UP re-queued; no retry wait or escalation | built in this repository (step 4) | here, not esmporium, for now |
@@ -318,10 +318,11 @@ solve again, trying each input once per run. A `resolve(engine, requirement, ...
     whose `file_attribution_facets` is `()` on a CMIP5-shaped document must raise
     `AmbiguousFileAttributionError`; a failure on a later page writes nothing; a
     repeated document on one page is fine (same row).
-  - The lookups (`find_parents_by_id`, `find_aux_by_id`, `enrich_by_id`) want the same
-    shape: gather over the network first, write once.
+  - Still to do (2026-12-22): the lookups' **header reads** want the same shape:
+    gather over the network first, write once. Their search requests already
+    commit first (19a).
   - Separately: plain reads should not take `BEGIN IMMEDIATE`, so a reader never
     waits on, or blocks, the writer.
-- **Our workaround:** `SEARCH_WRITE_LOCK` in `src/local/esgf.py` serialises our
-  processor; `BUSY_TIMEOUT_MS` in `src/local/database.py` raises the busy timeout to an
-  hour so the download worker can wait out a long parent walk.
+- **Our workaround:** `SEARCH_WRITE_LOCK` (deleted at the a219ba6 pin, which has the
+  fix); `BUSY_TIMEOUT_MS` in `src/local/database.py` raises the busy timeout to an
+  hour so the download worker can wait out a parent walk's header reads (kept).

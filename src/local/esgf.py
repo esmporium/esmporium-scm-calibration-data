@@ -13,7 +13,6 @@ Adapted from CMIP-Output-Tracking's `scripts/download-use-cases.py` (branch
 from __future__ import annotations
 
 import logging
-import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -35,7 +34,7 @@ from esmporium.requirements import (
     Requirement,
     SameModelGrid,
 )
-from esmporium.search import search
+from esmporium.search import SearchAPICallObserver, search
 from sqlalchemy import Engine
 from sqlmodel import Session
 
@@ -76,35 +75,16 @@ def http_client() -> Iterator[httpx.Client]:
         yield client
 
 
-class DeferredSearchHealth:
+def search_health(engine: Engine) -> SearchAPICallObserver:
     """
-    Search API call records, held until no write transaction is open
+    Get the recorder of search API calls, which the health selector learns from
 
-    WORKAROUND(esmporium-14, the lookups' half): `find_parents_by_id`,
-    `find_aux_by_id` and `enrich_by_id` still search while the caller's session
-    holds the write lock, and `record_search_api_calls` opens a second session to
-    write, which would wait on the first until SQLite gives up. So calls are held
-    here and written by [flush][(c).flush] once the work holding the lock has
-    committed. Nothing is lost; the records just land later. (The search's own
-    processor no longer holds the lock while it makes requests, as of 1657d9d.)
+    Called directly, from any thread: esmporium makes no search request while a
+    session holds a transaction (the file-access processor fetches before it writes,
+    and the parent and aux lookups commit before each search), so the recorder's own
+    session never waits on a lock its caller holds.
     """
-
-    def __init__(self, engine: Engine) -> None:
-        self._write = record_search_api_calls(engine)
-        self._pending: list = []
-        self._lock = threading.Lock()
-
-    def __call__(self, call) -> None:
-        """Hold one call record"""
-        with self._lock:
-            self._pending.append(call)
-
-    def flush(self) -> None:
-        """Write every held call record"""
-        with self._lock:
-            pending, self._pending = self._pending, []
-        for call in pending:
-            self._write(call)
+    return record_search_api_calls(engine)
 
 
 def search_selector(engine: Engine):
@@ -145,7 +125,7 @@ def search_requirement(  # noqa: PLR0913
     requirement: Requirement,
     *,
     client: httpx.Client,
-    observer: DeferredSearchHealth,
+    observer: SearchAPICallObserver,
     every_index: bool = True,
     max_workers: int = 4,
 ) -> SearchReport:
@@ -182,15 +162,9 @@ def search_requirement(  # noqa: PLR0913
     @contextmanager
     def save_with_files():
         with Session(engine) as session:
-            inner = build_result_processor_with_file_access(
+            yield build_result_processor_with_file_access(
                 session, client=client, api_call_observer=observer
             )
-
-            def processor(facade, parsed_documents) -> None:
-                inner(facade, parsed_documents)  # commits
-                observer.flush()
-
-            yield processor
 
     outcomes = search(
         requirement,
@@ -202,7 +176,6 @@ def search_requirement(  # noqa: PLR0913
         max_workers=max_workers,
         warn_on_pagination=False,
     )
-    observer.flush()
 
     report = SearchReport(requirement=requirement.name)
     for outcome in outcomes:
@@ -221,7 +194,7 @@ def walk_parents(  # noqa: PLR0913
     ids: Sequence[int],
     *,
     client: httpx.Client,
-    observer: DeferredSearchHealth,
+    observer: SearchAPICallObserver,
     selector,
     header_selector,
 ) -> dict[int, str]:
@@ -261,7 +234,6 @@ def walk_parents(  # noqa: PLR0913
                 ),
             )
             session.commit()
-        observer.flush()
         logger.info(
             "  %d version(s): linked=%d ambiguous=%d variable_gaps=%d",
             len(chunk),
@@ -274,7 +246,6 @@ def walk_parents(  # noqa: PLR0913
         try:
             one_walk(chunk)
         except Exception as error:
-            observer.flush()
             on_fail(error)
 
     for start in range(0, len(ids), PARENT_CHUNK):

@@ -35,8 +35,8 @@ from sqlmodel import Session
 from local.esgf import (
     AUX_LINKER,
     HEADER_BUDGET,
-    DeferredSearchHealth,
     http_client,
+    search_health,
     search_requirement,
     search_selector,
     walk_parents,
@@ -174,7 +174,7 @@ def resolve(
     :
         The final solve of each use case
     """
-    observer = DeferredSearchHealth(engine)
+    observer = search_health(engine)
     tried_parents: Counter = Counter()
     tried_aux: Counter = Counter()
     tried_enrich: Counter = Counter()
@@ -237,7 +237,6 @@ def resolve(
                         api_call_observer=observer,
                     )
                     session.commit()
-                observer.flush()
                 logger.info(
                     "  found=%d none_found=%d ambiguous=%d",
                     len(linked.found),
@@ -338,7 +337,7 @@ def run_daily(  # noqa: PLR0913
     unanswered: list[str] = []
 
     if search:
-        observer = DeferredSearchHealth(engine)
+        observer = search_health(engine)
         with http_client() as client:
             for key, use_case in use_cases.items():
                 if search_only is not None and key not in search_only:

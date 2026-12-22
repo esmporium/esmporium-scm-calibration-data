@@ -19,9 +19,11 @@ BUSY_TIMEOUT_MS = 60 * 60 * 1000
 """
 How long a connection waits for SQLite's write lock before failing: one hour
 
-esmporium's default is five minutes. Too short here: a parent walk or a page of search
-results holds the write lock while it makes its HTTP requests, and the first full
-searches (2026-12-21) died with "database is locked" waiting on one.
+esmporium's default is five minutes. The first full searches (2026-12-21) died with
+"database is locked" waiting on a page of search results that held the lock through
+its HTTP requests (fixed in esmporium 19g). A parent walk or enrichment still holds
+it while reading file headers (esmporium-fixes item 14), so the download worker, or
+a search thread, may wait on one.
 """
 
 
