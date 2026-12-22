@@ -80,6 +80,15 @@ BACKOFF = (
 )
 """How long to wait after the 1st, 2nd, 3rd and later failed rounds"""
 
+HEALTH_REFRESH = datetime.timedelta(minutes=30)
+"""
+How often a running worker re-reads data node health: esmporium's default is 3 hours
+
+A first day's queue keeps one worker going for many hours, and a node which goes bad
+should be ranked down within the half hour, not three. A refresh is one database read
+over the last week's calls, cheap beside a batch of downloads.
+"""
+
 ATTENTION_AFTER_ROUNDS = 5
 """A file failing temporarily this many rounds ..."""
 
@@ -431,7 +440,9 @@ def run_worker(  # noqa: PLR0913
     tried: set[int] = set()
 
     with http_client() as client:
-        selector = build_refreshing_data_node_health_selector(engine)
+        selector = build_refreshing_data_node_health_selector(
+            engine, refresh_after=HEALTH_REFRESH
+        )
         observer = record_data_node_calls(engine)
         while True:
             current = run if run is not None else get_run(engine)
