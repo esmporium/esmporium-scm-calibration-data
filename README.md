@@ -174,8 +174,11 @@ report), each picking up where the last run left off, because:
 - **Python lives in a shared place**, `/data/esmporium/uv/python`, not in one
   person's home: a venv's `python` uses the installation it was made from.
   Everyone, and the crontab, sets `UV_PYTHON_INSTALL_DIR=/data/esmporium/uv/python`.
-- **Files stay group-writable**: everyone sets `umask 002`, as the scripts do; the
-  git repository is `core.sharedRepository=group`.
+- **Files stay group-writable, set on the directories, not on anyone's umask**: the
+  clone's directories (and `/data/esmporium/uv`) have the setgid bit, so new files
+  belong to the group, and a default ACL (`setfacl -d -m g:esmporium:rwX`), so new
+  files are group-writable whoever creates them. The git repository is
+  `core.sharedRepository=group`. `.env` and `.env.secret` are left out of the ACL.
 - **Settings are group-readable, the password is not**: `.env` (folders,
   recipients, sender) is `chmod 640`; `SMTP_PASSWORD` is in `.env.secret`
   (`chmod 600`), its owner's alone. Someone who cannot read it runs everything
