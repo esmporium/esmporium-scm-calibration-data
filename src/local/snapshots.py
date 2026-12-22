@@ -15,13 +15,19 @@ from __future__ import annotations
 
 import datetime
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib.metadata import PackageNotFoundError, distribution
 
+from esmporium.db import linked_parent_version
 from esmporium.db.schema import Dataset, DatasetVersion
-from esmporium.requirements import Explanation, SolveResult
+from esmporium.requirements import (
+    Explanation,
+    MissingTimeFact,
+    SolveResult,
+    UnsolvedGroup,
+)
 from sqlalchemy import Engine
 from sqlalchemy.orm import registry
 from sqlmodel import Field, Session, SQLModel, col, select
@@ -156,8 +162,93 @@ def _failure_reasons(explanation: Explanation, limit: int = 2) -> list[str]:
     return found[:limit]
 
 
+class EnrichmentCause(StrEnum):
+    """
+    Why a group's time information could not be read, where we can tell
+
+    esmporium gives one status, `needs_enrichment`, for all of these, and they want
+    different things done: a node coming back, a bigger budget, an esmporium fix.
+    """
+
+    NODE_NOT_SERVING = "node_not_serving"
+    """No data node (and no local copy) served the file's header"""
+
+    HEADER_TOO_LARGE = "header_too_large"
+    """The header needed more requests than `HEADER_BUDGET` allows"""
+
+    CMIP5_BRANCH_UNITS = "cmip5_branch_units"
+    """CMIP5 publishes its branch time without units, so no branch point is placed"""
+
+
+NODE_NOT_SERVING_TEXT = "no downloaded copy or data node served a header"
+OVER_BUDGET_TEXT = "allowed per file"
+"""
+How esmporium words the two reads which fail (`enrich_by_id`'s `cannot_enrich`)
+
+Matched on text: esmporium gives the reason as a string only. If esmporium rewords
+them, the email falls back to "time information not yet recorded"; the unit tests
+pin these strings.
+"""
+
+
+def enrichment_cause(
+    group: UnsolvedGroup,
+    project: str,
+    failures: Mapping[int, str],
+    parent_of: Callable[[int], int | None],
+) -> EnrichmentCause | None:
+    """
+    Say why a group waiting on time information is still waiting, if we can tell
+
+    Parameters
+    ----------
+    group
+        The group, as the solve left it
+
+    project
+        Its project
+
+    failures
+        Why each version's time information could not be read this run, by id
+
+    parent_of
+        The parent version a version is linked to. A branch point needs the
+        parent's header too, and that is often the read which failed.
+
+    Returns
+    -------
+    :
+        The cause, or `None` if it is not one we recognise
+    """
+    if group.status.value != "needs_enrichment":
+        return None
+
+    wants_branch = False
+    texts: list[str] = []
+    for each in group.enrich_by_id_inputs:
+        ids = [each.dataset_version_id]
+        if MissingTimeFact(each.missing) == MissingTimeFact.BRANCH_POINT:
+            wants_branch = True
+            if (parent := parent_of(each.dataset_version_id)) is not None:
+                ids.append(parent)
+        texts += [failures[i] for i in ids if i in failures]
+
+    if any(NODE_NOT_SERVING_TEXT in text for text in texts):
+        return EnrichmentCause.NODE_NOT_SERVING
+    if any(OVER_BUDGET_TEXT in text for text in texts):
+        return EnrichmentCause.HEADER_TOO_LARGE
+    if project == "CMIP5" and wants_branch:
+        return EnrichmentCause.CMIP5_BRANCH_UNITS
+    return None
+
+
 def _rows_for(
-    run_id: int, use_case: UseCase, result: SolveResult
+    run_id: int,
+    use_case: UseCase,
+    result: SolveResult,
+    cause_of: Callable[[UnsolvedGroup, str], EnrichmentCause | None] = (
+        lambda _group, _project: None
+    ),
 ) -> Iterable[GroupResult]:
     """Turn one solve into one row per group"""
     req_hash = result.requirement.requirement_hash()
@@ -198,7 +289,8 @@ def _rows_for(
         for key, group in groups.items():
             reasons = _failure_reasons(group.explanation)
             if status is GroupStatus.COULDNT_ANSWER:
-                reasons.insert(0, group.status.value)
+                cause = cause_of(group, str(dict(key).get("project")))
+                reasons.insert(0, cause.value if cause else group.status.value)
             yield row(key, status, reason="; ".join(reasons))
 
 
@@ -207,6 +299,7 @@ def record_run(
     run: DailyRun,
     results: Mapping[str, SolveResult],
     use_cases: Mapping[str, UseCase],
+    enrich_failures: Mapping[int, str] | None = None,
 ) -> DailyRun:
     """
     Store a finished run and its verdict on every group
@@ -225,15 +318,29 @@ def record_run(
     use_cases
         The use cases, by key
 
+    enrich_failures
+        Why each version's time information could not be read, by id (see
+        [enrichment_cause][(m).enrichment_cause])
+
     Returns
     -------
     :
         The run, marked finished
     """
+    failures = enrich_failures or {}
     with Session(engine) as session:
+
+        def cause_of(group: UnsolvedGroup, project: str) -> EnrichmentCause | None:
+            return enrichment_cause(
+                group,
+                project,
+                failures,
+                lambda version_id: linked_parent_version(session, version_id),
+            )
+
         run = session.merge(run)
         for key, result in results.items():
-            session.add_all(_rows_for(run.id, use_cases[key], result))  # type: ignore[arg-type]
+            session.add_all(_rows_for(run.id, use_cases[key], result, cause_of))  # type: ignore[arg-type]
         run.finished_at = _utcnow()
         session.add(run)
         session.commit()

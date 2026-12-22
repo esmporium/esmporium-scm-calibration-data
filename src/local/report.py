@@ -62,6 +62,9 @@ class Table:
 
     totals: dict[str, int] = field(default_factory=dict)
 
+    project_totals: dict[str, dict[str, int]] = field(default_factory=dict)
+    """project -> column -> satisfied variants, for every project (zeros included)"""
+
     not_run: frozenset[str] = frozenset()
     """Columns whose use case this run did not check, shown as `-`"""
 
@@ -136,6 +139,13 @@ def build_table(
     every += sorted(present - set(every))
     columns = [c for c in every if c in present] if group.hide_empty_columns else every
     totals = {c: sum(by.get(c, 0) for by in counts.values()) for c in columns}
+    project_totals = {
+        project: {
+            c: sum(by.get(c, 0) for (p, _), by in counts.items() if p == project)
+            for c in columns
+        }
+        for project in PROJECTS
+    }
 
     not_run = frozenset()
     if checked is not None:
@@ -158,6 +168,7 @@ def build_table(
         rows=sorted(counts, key=_model_order),
         counts=counts,
         totals=totals,
+        project_totals=project_totals,
         not_run=not_run,
         n_hidden=len(every) - len(columns) if columns else 0,
     )
@@ -354,8 +365,11 @@ SHORT_NAMES = {
 
 COULDNT_REASONS = {
     "needs_find_parents": "parent (control) not found",
-    "needs_enrichment": "time information unreadable",
+    "needs_enrichment": "time information not yet recorded",
     "needs_find_aux": "cell areas / fractions not linked",
+    "node_not_serving": "data node not serving the file",
+    "header_too_large": "file header too large to read",
+    "cmip5_branch_units": "CMIP5 branch time has no units (needs fix)",
 }
 """Short forms of why a group could not be checked, by esmporium's status"""
 
@@ -561,6 +575,11 @@ def _html_table(table: Table) -> str:
     rows = [
         f'<tr style="font-weight:700;background:#f4f4f4">'
         f'<td style="{CELL}">Total</td>{cells(table.totals, total=True)}</tr>'
+    ] + [
+        f'<tr style="background:#f4f4f4">'
+        f'<td style="{CELL}">{escape(project)} total</td>'
+        f"{cells(values, total=True)}</tr>"
+        for project, values in table.project_totals.items()
     ]
     last_project = None
     for project, model in table.rows:
@@ -617,7 +636,11 @@ def _text_table(table: Table) -> list[str]:
     if not table.checked:
         return ["Not checked in this run."]
     labels = [table.group.label(c) for c in table.columns]
-    names = ["Total"] + [f"{m} ({p})" for p, m in table.rows]
+    names = (
+        ["Total"]
+        + [f"{p} total" for p in table.project_totals]
+        + [f"{m} ({p})" for p, m in table.rows]
+    )
     width = max(len(n) for n in names)
     widths = [max(len(label), 3) for label in labels]
 
@@ -633,6 +656,10 @@ def _text_table(table: Table) -> list[str]:
         + "  ".join(f"{lab:>{w}}" for lab, w in zip(labels, widths))
     ]
     out.append(line("Total", table.totals, total=True))
+    out += [
+        line(f"{p} total", values, total=True)
+        for p, values in table.project_totals.items()
+    ]
     out += [line(f"{m} ({p})", table.counts[(p, m)]) for p, m in table.rows]
     return out + _table_notes(table)
 

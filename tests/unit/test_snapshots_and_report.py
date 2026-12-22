@@ -141,6 +141,14 @@ def test_build_table_counts_variants_and_orders_rows():
     }
     assert table.totals["TCR"] == 4
     assert table.totals["TCRE flat10"] == 0
+    # A total per era under the Total, every era, zeros included.
+    assert list(table.project_totals) == ["CMIP7", "CMIP6", "CMIP5"]
+    assert {p: t["TCR"] for p, t in table.project_totals.items()} == {
+        "CMIP7": 1,
+        "CMIP6": 2,
+        "CMIP5": 1,
+    }
+    assert table.project_totals["CMIP7"]["ECS"] == 0
     assert table.not_run == frozenset()
 
 
@@ -221,8 +229,13 @@ def test_report_renders(engine):
     lines = text.splitlines()
     total = lines.index("CLIMATE RESPONSE: ECS, TCR, TCRE AND ZEC") + 2
     assert lines[total].startswith("Total")
+    assert [line.split()[0] for line in lines[total + 1 : total + 4]] == [
+        "CMIP7",
+        "CMIP6",
+        "CMIP5",
+    ]
     couldnt = text.splitlines()[text.splitlines().index("COULD NOT CHECK") + 2]
-    assert couldnt == "X | r1i1p1f1 | CMIP6 | TCR | time information unreadable"
+    assert couldnt == "X | r1i1p1f1 | CMIP6 | TCR | time information not yet recorded"
     assert "CMIP6.a.b" not in text
     html = render_html(report)
     assert html.index("Total") < html.index("ACCESS-CM2 <span")

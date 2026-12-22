@@ -148,6 +148,7 @@ def resolve(
     *,
     max_rounds: int = MAX_ROUNDS,
     reports_dir: Path | None = None,
+    enrich_failures: dict[int, str] | None = None,
 ) -> dict[str, SolveResult]:
     """
     Solve, look up whatever the solves say is missing, and solve again
@@ -169,6 +170,11 @@ def resolve(
 
     reports_dir
         If given, each use case's full explanation is written here, per round
+
+    enrich_failures
+        If given, filled with why each dataset version's time information could not
+        be read (esmporium's reason, the last one seen), by version id; the email
+        tells a node being down from a file which cannot be read with it
 
     Returns
     -------
@@ -263,6 +269,9 @@ def resolve(
                     dict(report.rows_written),
                     len(report.cannot_enrich),
                 )
+                if enrich_failures is not None:
+                    for failed in report.cannot_enrich:
+                        enrich_failures[failed.dataset_version_id] = failed.reason
 
             results = solve_all(engine, use_cases)
         else:
@@ -364,11 +373,14 @@ def run_daily(  # noqa: PLR0913
                 )
                 unanswered += [f"{key} {each}" for each in report.unanswered]
 
-    results = resolve(engine, use_cases, reports_dir=reports_dir)
+    enrich_failures: dict[int, str] = {}
+    results = resolve(
+        engine, use_cases, reports_dir=reports_dir, enrich_failures=enrich_failures
+    )
 
     run.complete = search and not unanswered
     run.unanswered = json.dumps(unanswered)
-    run = record_run(engine, run, results, use_cases)
+    run = record_run(engine, run, results, use_cases, enrich_failures)
     logger.info(
         "run %d recorded (%s, complete=%s) in %s",
         run.id,
