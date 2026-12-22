@@ -19,7 +19,8 @@ on your repository where you're up to. Some suggested options:
 
 ## Status
 
-- prototype: the project is just starting up and the code is all prototype
+- development: running on the server daily, and actively being worked on. What is
+  done, where it is up to and what comes next: [PLAN.md](PLAN.md).
 
 ## What this does
 
@@ -52,7 +53,8 @@ Build status:
 - [x] scaffold: esmporium pin, use cases, settings, email
 - [x] daily search, solve snapshots and the email (first draft of the layout)
 - [x] download worker and its retry policy
-- [ ] running on the server (see below)
+- [x] running on the server (see below)
+- [ ] progress views in the terminal; the live database in a shared place (see [PLAN.md](PLAN.md))
 
 ## Usage
 
@@ -136,6 +138,44 @@ Only after 5 failed rounds over at least 3 days, or straight away for a failure
 retrying cannot fix (gone from every mirror, needs credentials, wrong size), is it
 listed in the email as needing attention. `uv run scm-data download-retry` clears
 that, so the next worker tries everything again.
+
+### The database, and a second clone
+
+The live database is one SQLite file, at `DB_PATH` (default
+`dbs/scm-calibration-data.sqlite` inside the clone, git-ignored, so a new clone starts
+with an empty one). Only **one** clone runs the cron jobs and writes to it. Anyone
+else works on a copy: two clones searching or downloading into one database would
+duplicate every download.
+
+To move the live database out of a clone, to a shared place:
+
+```sh
+# 1. Wait until nothing is running (no search, no download), and comment out the
+#    two cron lines (`crontab -e`) so nothing starts meanwhile.
+make status
+# 2. Copy it (and its explanations folder), safely, with SQLite's backup.
+scripts/copy-db.sh dbs/scm-calibration-data.sqlite \
+    /data/esmporium/scm-calibration-data/scm-calibration-data.sqlite
+# 3. Point the live clone's .env at it, check, and turn cron back on.
+#      DB_PATH=/data/esmporium/scm-calibration-data/scm-calibration-data.sqlite
+make status
+```
+
+A copy for development can be taken at any time, even while a search runs:
+
+```sh
+scripts/copy-db.sh /data/esmporium/scm-calibration-data/scm-calibration-data.sqlite \
+    ~/scm-dev/scm-calibration-data.sqlite
+```
+
+and that clone's `.env` sets `DB_PATH=~/scm-dev/scm-calibration-data.sqlite`.
+
+**`.env` belongs to its clone.** It is git-ignored and never shared: each clone has its
+own. Keep the live one private (`chmod 600 .env`). A development clone needs no mail
+password: leave `SMTP_PASSWORD` empty and run without `--send` (`scm-data report`
+prints the email to the terminal), or use your own app password. For mail that
+several people send, a project account with its own app password is better than a
+person's.
 
 ## Installation
 
