@@ -97,53 +97,64 @@ can be copied across.
 
 ## Running it on the server
 
-Everything reaches the server by `git pull`, except two things which never do: the
-`.env` file (git-ignored, it holds the mail password) and the crontab.
+On the server `esmporium`, the layout is:
+
+| Where | What |
+| --- | --- |
+| `/data/esmporium/esmporium-scm-calibration-data` | **the live clone**: the only one cron runs, the only one that downloads |
+| `/data/esmporium/esmporium-scm-calibration-data/dbs/scm-calibration-data.sqlite` | **the live database** (the default `DB_PATH`); `explanations/`, `search-progress.json` and `download.lock` sit beside it |
+| `/data/esmporium/esmporium-scm-calibration-data/logs/` | the live logs, `search-summary-YYYY-MM.log` among them |
+| `/data/esmporium/data/cmip{5,6,7}-scratch` | the downloaded data |
+| `/data/<user>/esmporium-scm-calibration-data` | each person's development clone, working on a **copy** of the database |
+
+`/data/esmporium` belongs to the group `esmporium` (setgid), so whatever is created
+under it is readable by everyone in the group. Everything reaches the server by
+`git pull`, except two things which never do: each clone's `.env` (git-ignored; the
+live one holds the mail password) and the crontab.
+
+### Setting up the live clone
 
 ```sh
 # 1. Get the code, and the environment (uv installs Python 3.13 by itself).
-git clone git@github.com:esmporium/esmporium-scm-calibration-data.git
+cd /data/esmporium
+git clone https://github.com/esmporium/esmporium-scm-calibration-data.git
 cd esmporium-scm-calibration-data
 uv sync
 
-# 2. Settings: copy .env.example and fill in the mail settings (as on your laptop),
-#    plus the server's paths:
-#      DB_PATH=/data/esmporium/scm-calibration-data/scm-calibration-data.sqlite
+# 2. Settings: copy .env.example and fill in the mail settings and recipients, plus
+#    where downloads go (DB_PATH stays unset: the database is dbs/ in this clone):
 #      DOWNLOAD_ROOT_CMIP5=/data/esmporium/data/cmip5-scratch
 #      DOWNLOAD_ROOT_CMIP6=/data/esmporium/data/cmip6-scratch
 #      DOWNLOAD_ROOT_CMIP7=/data/esmporium/data/cmip7-scratch
 cp .env.example .env
+chmod 600 .env                      # it holds the mail password: only its owner reads it
 $EDITOR .env
 make test-email                     # arrives in the first recipient's inbox only
 
 # 3. The first full search, by hand, under tmux (it can take many hours; losing the
 #    ssh session must not kill it). Built up in stages, a few use cases at a time,
 #    each stage emailing its report, so the first email (and downloads) come early.
-#    Logs to logs/search-YYYY-MM.log.
+#    FROM_STAGE=N starts part way through. Logs to logs/search-YYYY-MM.log.
 tmux new -s stages -d "scripts/run-stages.sh --all"
 
-# 4. When it has finished: how much would be downloaded, then start downloading.
+# 4. Downloads: how much there is, then start a worker (cron keeps one going after).
 df -h /data
 uv run scm-data download --dry-run
-tmux new -s download
-uv run scm-data download            # resumable: stopping it loses nothing
+tmux new -s download -d "scripts/run-download.sh"
 
-# 5. Only once both have worked by hand, schedule them (`crontab -e`). The server's
-#    clock is UTC: 18:00 UTC is 5am AEDT (summer) and 4am AEST (winter), so the
-#    email should be in by the start of the working day.
-#    MAILTO is who cron tells when a job fails: put your own address there.
+# 5. Schedule them (`crontab -e`). The server's clock is UTC: 18:00 UTC is 5am AEDT
+#    (summer) and 4am AEST (winter), so the email is in by the start of the day.
+#    MAILTO is who cron tells when a job fails (the server cannot send mail yet).
 MAILTO=<your address>
-0 18 * * * /path/to/esmporium-scm-calibration-data/scripts/run-search.sh --all
-5 * * * * /path/to/esmporium-scm-calibration-data/scripts/run-download.sh
+0 18 * * * /data/esmporium/esmporium-scm-calibration-data/scripts/run-search.sh --all
+5 * * * * /data/esmporium/esmporium-scm-calibration-data/scripts/run-download.sh
 ```
 
 `run-search.sh` skips a day if the previous search (or `run-stages.sh`) is still
-running, and the
-download worker exits at once if another is running, so an hourly entry just keeps
-one worker going. Logs go to `logs/`; cron mails `MAILTO` the tail of the log when
-either fails (if the server can send mail; a search with `--send` that fails also
-emails its error to the first recipient itself). Without `--all`, the email goes
-to the first recipient only.
+running, and the download worker exits at once if another is running, so an hourly
+entry just keeps one worker going. Logs go to `logs/`; a search with `--send` that
+fails emails its error to the first recipient. Without `--all`, the email goes to the
+first recipient only.
 
 If a download fails, it waits (1 hour, 6 hours, 1 day, then 3 days between tries).
 Only after 5 failed rounds over at least 3 days, or straight away for a failure
@@ -151,43 +162,47 @@ retrying cannot fix (gone from every mirror, needs credentials, wrong size), is 
 listed in the email as needing attention. `uv run scm-data download-retry` clears
 that, so the next worker tries everything again.
 
-### The database, and a second clone
+To update the live clone: test in a development clone, push, then
+`cd /data/esmporium/esmporium-scm-calibration-data && git pull`. A running search
+or worker carries on with the code it started with.
 
-The live database is one SQLite file, at `DB_PATH` (default
-`dbs/scm-calibration-data.sqlite` inside the clone, git-ignored, so a new clone starts
-with an empty one). Only **one** clone runs the cron jobs and writes to it. Anyone
-else works on a copy: two clones searching or downloading into one database would
-duplicate every download.
+### Development clones
 
-To move the live database out of a clone, to a shared place:
-
-```sh
-# 1. Wait until nothing is running (no search, no download), and comment out the
-#    two cron lines (`crontab -e`) so nothing starts meanwhile.
-make status
-# 2. Copy it (and its explanations folder), safely, with SQLite's backup.
-scripts/copy-db.sh dbs/scm-calibration-data.sqlite \
-    /data/esmporium/scm-calibration-data/scm-calibration-data.sqlite
-# 3. Point the live clone's .env at it, check, and turn cron back on.
-#      DB_PATH=/data/esmporium/scm-calibration-data/scm-calibration-data.sqlite
-make status
-```
-
-A copy for development can be taken at any time, even while a search runs:
+Only **one** clone, the live one, runs the cron jobs and downloads: two clones
+searching or downloading would duplicate every download. Anyone else clones into
+their own `/data/<user>/` and works on a copy of the database, taken safely at any
+time (even while a search writes) with SQLite's backup:
 
 ```sh
-scripts/copy-db.sh /data/esmporium/scm-calibration-data/scm-calibration-data.sqlite \
-    ~/scm-dev/scm-calibration-data.sqlite
+git clone https://github.com/esmporium/esmporium-scm-calibration-data.git
+cd esmporium-scm-calibration-data && uv sync && cp .env.example .env
+scripts/copy-db.sh \
+    /data/esmporium/esmporium-scm-calibration-data/dbs/scm-calibration-data.sqlite \
+    dbs/scm-calibration-data.sqlite
 ```
 
-and that clone's `.env` sets `DB_PATH=~/scm-dev/scm-calibration-data.sqlite`.
+`copy-db.sh` also copies the explanations folder, and refuses to overwrite: delete
+the old copy first to take a fresh one. A development `.env`:
 
-**`.env` belongs to its clone.** It is git-ignored and never shared: each clone has its
-own. Keep the live one private (`chmod 600 .env`). A development clone needs no mail
-password: leave `SMTP_PASSWORD` empty and run without `--send` (`scm-data report`
-prints the email to the terminal), or use your own app password. For mail that
-several people send, a project account with its own app password is better than a
-person's.
+- **no `DOWNLOAD_ROOT_CMIPx` lines**: without them the download command refuses to
+  start, so nothing can write into the shared scratch folders;
+- **no mail password**: run without `--send`; `uv run scm-data report` prints the
+  email (`--html email.html` to view it in a browser). To test sending, use your own
+  app password and put your own address first in `EMAIL_RECIPIENTS`.
+
+To watch the live system from a development clone (read-only, stops nothing):
+
+```sh
+DB_PATH=/data/esmporium/esmporium-scm-calibration-data/dbs/scm-calibration-data.sqlite \
+    uv run scm-data watch-downloads          # or watch-search, or status
+tail -f /data/esmporium/esmporium-scm-calibration-data/logs/search-summary-$(date +%Y-%m).log
+```
+
+**`.env` belongs to its clone.** It is git-ignored and never shared. The live one is
+its owner's (`chmod 600`), and the daily email goes out from that person's mail
+account. For a system several people run, a project account on the server (owning
+the live clone and the crontab) and a project mail account with its own app password
+would be better than a person's.
 
 ## Installation
 

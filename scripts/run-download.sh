@@ -2,7 +2,7 @@
 #
 # The download worker, for cron, every hour:
 #
-#   5 * * * * /path/to/esmporium-scm-calibration-data/scripts/run-download.sh
+#   5 * * * * /data/esmporium/esmporium-scm-calibration-data/scripts/run-download.sh
 #
 # Downloads what the latest recorded search chose, under the retry policy, until
 # there is nothing left it may try. If a worker is already running, this one exits at

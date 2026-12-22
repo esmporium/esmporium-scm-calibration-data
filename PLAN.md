@@ -44,8 +44,9 @@ searching, emailing and downloading.
   progress file beside the database, and the worker's file states and `.part` files
   are in the database and on disk. The search's milestones alone go to
   `logs/search-summary-YYYY-MM.log`.
-- **Deployed**: running on the server since 2026-12-21. Cron: the full search at
-  18:00 UTC (5am Melbourne in summer), downloads at 5 past every hour.
+- **Deployed**: running on the server since 2026-12-21; from 2026-12-22 the live
+  clone is `/data/esmporium/esmporium-scm-calibration-data`. Cron: the full search
+  at 18:00 UTC (5am Melbourne in summer), downloads at 5 past every hour.
 
 ## Where we are (2026-12-22)
 
@@ -65,8 +66,10 @@ searching, emailing and downloading.
 
 ## Next
 
-1. **Move the live database to a shared place** (see the README), so a second clone
-   on the server can read it, and development works on a copy.
+1. **Finish the move to the shared live clone** (2026-12-22, see the README): the live
+   clone is `/data/esmporium/esmporium-scm-calibration-data`, with the database in its
+   `dbs/`; development clones work on a copy. Then a project account and a project
+   mail account, so the live system is no one person's.
 2. **CMIP5 branch time fixes, in this repository (not esmporium)**. A CMIP5 header
    gives `branch_time` without units, so no branch point is placed and every CMIP5
    model waits on "time information" for ever. esmporium takes the fixes as an
