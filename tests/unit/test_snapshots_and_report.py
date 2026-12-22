@@ -276,3 +276,63 @@ def test_waits_an_hour_for_the_write_lock(engine):
         assert connection.execute(text("PRAGMA busy_timeout")).scalar() == (
             BUSY_TIMEOUT_MS
         )
+
+
+def test_could_not_download_gives_the_full_paths(engine):
+    from local.downloading import (  # noqa: PLC0415
+        DownloadStatusReport,
+        FailingVersion,
+        GroupDownload,
+    )
+    from local.report import Report, _download_listing, _text_listing  # noqa: PLC0415
+
+    url = "https://node.example/thredds/fileServer/CMIP6/a/b/v20190101/tas_x.nc"
+    failing = [
+        FailingVersion(
+            dataset_id="CMIP6.CMIP.X.X-ESM.piControl.r1i1p1f1.Amon.tas.gn",
+            version="20190101",
+            experiment="piControl",
+            variable="tas",
+            n_files=2,
+            n_failing=1,
+            reasons=["HTTP 404 from every mirror"],
+            urls=[url],
+        ),
+        FailingVersion(
+            dataset_id="CMIP6.CMIP.X.X-ESM.piControl.r1i1p1f1.fx.areacella.gn",
+            version="20190202",
+            experiment="piControl",
+            variable="areacella",
+            n_files=0,
+            n_failing=0,
+            reasons=["the search recorded no file URLs for it"],
+        ),
+    ]
+    group = GroupDownload(group=row(model="X-ESM"), n_files=2, failing=failing)
+    group.n_attention = 1
+    downloads = DownloadStatusReport(
+        groups=[group],
+        n_files=2,
+        n_done=0,
+        bytes_total=0,
+        bytes_done=0,
+        n_waiting=0,
+        n_attention=1,
+    )
+    report = Report(
+        run=DailyRun(scope="full", use_cases="tcr"),
+        previous=None,
+        changes=[],
+        tables=[],
+        couldnt_check=[],
+        downloads=downloads,
+    )
+    listing = _download_listing(report)
+    assert listing is not None
+    reason = listing.rows[0][5].split("\n")
+    assert url in reason
+    # No URL at all: the dataset id, with its version, as ESGF writes it.
+    assert "CMIP6.CMIP.X.X-ESM.piControl.r1i1p1f1.fx.areacella.gn.v20190202" in reason
+
+    text = _text_listing(listing, "None.")
+    assert f"    {url}" in text  # whole, on a line of its own

@@ -31,7 +31,7 @@ from html import escape
 
 from sqlalchemy import Engine
 
-from local.downloading import DownloadStatusReport, download_status
+from local.downloading import DownloadStatusReport, FailingVersion, download_status
 from local.snapshots import (
     Change,
     ChangeKind,
@@ -45,6 +45,12 @@ from local.snapshots import (
 from local.use_cases import PROJECTS, TABLE_GROUPS, TableGroup, all_use_cases
 
 MAX_LISTED = 60
+
+MAX_URLS = 6
+"""Most file URLs listed per failing dataset in the could-not-download table"""
+
+URL_LINE = ("http://", "https://", "... and ")
+"""Lines of a cell which the text email puts under the row (URLs, and their count)"""
 """Most items listed in any one section, so a first run does not send a novel"""
 
 
@@ -446,6 +452,20 @@ def _download_summary(report: Report) -> str:
     )
 
 
+def _paths(version: FailingVersion) -> list[str]:
+    """
+    Get the full path of what failed, to paste into the ESGF Slack and ask
+
+    Each failing file's URL, or the dataset id (with its version) when the search
+    recorded no URL at all.
+    """
+    if version.no_files:
+        return [version.full_id]
+    more = len(version.urls) - MAX_URLS
+    extra = [f"... and {more} more URL(s)"] if more > 0 else []
+    return version.urls[:MAX_URLS] + extra
+
+
 def _download_listing(report: Report) -> Listing | None:
     """List the model-variants satisfied but not downloadable"""
     status = report.downloads
@@ -477,6 +497,7 @@ def _download_listing(report: Report) -> Listing | None:
             for reason in version.reasons:
                 if (short := _short(reason, 100)) not in reasons:
                     reasons.append(short)
+            reasons += _paths(version)
             nodes += [n for n in version.data_nodes if n not in nodes]
             if version.since is not None and (since is None or version.since < since):
                 since = version.since
@@ -528,7 +549,12 @@ def _html_listing(listing: Listing | None, empty: str) -> str:
 
     def cell(value: str) -> str:
         text = "<br>".join(escape(line) for line in value.split("\n"))
-        return f'<td style="{CELL}vertical-align:top">{text}</td>'
+        # A URL has no spaces to wrap at: let it break anywhere rather than widen
+        # the table off the screen.
+        return (
+            f'<td style="{CELL}vertical-align:top;overflow-wrap:anywhere;'
+            f'word-break:break-word">{text}</td>'
+        )
 
     rows = "".join(
         "<tr>" + "".join(cell(v) for v in row) + "</tr>" for row in listing.rows
@@ -669,7 +695,16 @@ def _text_listing(listing: Listing | None, empty: str) -> list[str]:
     if listing is None:
         return [empty]
     out = [" | ".join(listing.headers)]
-    out += [" | ".join(v.replace("\n", ", ") for v in row) for row in listing.rows]
+    for row in listing.rows:
+        # URLs on lines of their own under the row, whole, so they copy cleanly.
+        cells, urls = [], []
+        for value in row:
+            lines = value.split("\n")
+            urls += [line for line in lines if line.startswith(URL_LINE)]
+            kept = [line for line in lines if not line.startswith(URL_LINE)]
+            cells.append(", ".join(kept))
+        out.append(" | ".join(cells))
+        out += [f"    {url}" for url in urls]
     if listing.n_more:
         out.append(f"... and {listing.n_more} more")
     return out

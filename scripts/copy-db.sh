@@ -44,7 +44,7 @@ EOF
 echo "copied $SOURCE -> $DESTINATION ($(du -h "$DESTINATION" | cut -f1))"
 
 EXPLANATIONS="$(dirname "$SOURCE")/explanations"
-if [[ -d "$EXPLANATIONS" ]]; then
+if [[ -d "$EXPLANATIONS" && "$(cd "$(dirname "$SOURCE")" && pwd)" != "$(cd "$(dirname "$DESTINATION")" && pwd)" ]]; then
     cp -r "$EXPLANATIONS" "$(dirname "$DESTINATION")/"
     echo "copied $EXPLANATIONS"
 fi

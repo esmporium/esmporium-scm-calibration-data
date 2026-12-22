@@ -50,13 +50,21 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from esmporium.datasets import AccessService
 from esmporium.db import (
     build_refreshing_data_node_health_selector,
     download_planned_files,
     plan_downloads_by_id,
     record_data_node_calls,
 )
-from esmporium.db.schema import Dataset, DatasetVersion, Download, DownloadStatus, File
+from esmporium.db.schema import (
+    DataAccess,
+    Dataset,
+    DatasetVersion,
+    Download,
+    DownloadStatus,
+    File,
+)
 from sqlalchemy import Engine
 from sqlmodel import Field, Session, col, select
 
@@ -522,6 +530,17 @@ class FailingVersion:
     since: datetime.datetime | None = None
     """When its first file started failing"""
 
+    version: str = ""
+    """The dataset version, e.g. `20190311`"""
+
+    urls: list[str] = field(default_factory=list)
+    """Every HTTPS URL of every failing file, to paste where someone can look"""
+
+    @property
+    def full_id(self) -> str:
+        """The dataset id with its version, as ESGF writes it (`...gn.v20190311`)"""
+        return f"{self.dataset_id}.v{self.version}" if self.version else self.dataset_id
+
     @property
     def no_files(self) -> bool:
         """Whether the search recorded no file URLs for it at all"""
@@ -594,19 +613,29 @@ def download_status(engine: Engine, run: DailyRun) -> DownloadStatusReport:
             .where(col(File.dataset_version_id).in_(all_ids))
         ).all()
         described = {
-            version_id: (id_ps, experiment, variable)
-            for version_id, id_ps, experiment, variable in session.exec(
+            version_id: (id_ps, experiment, variable, version)
+            for version_id, id_ps, experiment, variable, version in session.exec(
                 select(
                     DatasetVersion.id,
                     Dataset.id_project_specific,
                     Dataset.experiment,
                     Dataset.variable,
+                    DatasetVersion.version,
                 )
                 .join(Dataset, col(Dataset.id) == col(DatasetVersion.dataset_id))
                 .where(col(DatasetVersion.id).in_(all_ids))
             ).all()
         }
         retries = {r.file_id: r for r in session.exec(select(DownloadRetry)).all()}
+        stuck_ids = [i for i, r in retries.items() if r.needs_attention]
+        urls_by_file: dict[int, list[str]] = {}
+        for file_id, url in session.exec(
+            select(DataAccess.file_id, DataAccess.url)
+            .where(col(DataAccess.file_id).in_(stuck_ids))
+            .where(col(DataAccess.service) == AccessService.HTTPS.value)
+            .order_by(col(DataAccess.url))
+        ).all():
+            urls_by_file.setdefault(file_id, []).append(url)  # type: ignore[arg-type]
 
     by_version: dict[int, list[tuple[int, int, str | None]]] = {}
     for file_id, version_id, size, status in files:
@@ -614,12 +643,13 @@ def download_status(engine: Engine, run: DailyRun) -> DownloadStatusReport:
 
     def failing_version(version_id: int) -> FailingVersion | None:
         entries = by_version.get(version_id, [])
-        id_ps, experiment, variable = described.get(
-            version_id, (f"#{version_id}", "", "")
+        id_ps, experiment, variable, version = described.get(
+            version_id, (f"#{version_id}", "", "", "")
         )
         if not entries:
             return FailingVersion(
                 dataset_id=id_ps,
+                version=version,
                 experiment=experiment,
                 variable=variable,
                 n_files=0,
@@ -637,6 +667,7 @@ def download_status(engine: Engine, run: DailyRun) -> DownloadStatusReport:
             return None
         failing = FailingVersion(
             dataset_id=id_ps,
+            version=version,
             experiment=experiment,
             variable=variable,
             n_files=len(entries),
@@ -646,6 +677,11 @@ def download_status(engine: Engine, run: DailyRun) -> DownloadStatusReport:
         for each in stuck:
             if each.reason and each.reason not in failing.reasons:
                 failing.reasons.append(each.reason)
+            failing.urls += [
+                url
+                for url in urls_by_file.get(each.file_id, [])
+                if url not in failing.urls
+            ]
             for node in json.loads(each.data_nodes):
                 if node not in failing.data_nodes:
                     failing.data_nodes.append(node)
