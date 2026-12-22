@@ -36,7 +36,11 @@ from esmporium.requirements import (
     Requirement,
     SameModelGrid,
 )
-from esmporium.search import SearchAPICallObserver, search
+from esmporium.search import (
+    CouldNotGetSearchResponseError,
+    SearchAPICallObserver,
+    search,
+)
 from sqlalchemy import Engine
 from sqlmodel import Session
 
@@ -192,13 +196,32 @@ def search_requirement(  # noqa: PLR0913
     :
         What was found, and which searches went unanswered
     """
+    pages_not_saved: list[str] = []
 
     @contextmanager
     def save_with_files():
         with Session(engine) as session:
-            yield build_result_processor_with_file_access(
+            save = build_result_processor_with_file_access(
                 session, client=client, api_call_observer=observer
             )
+
+            def save_or_skip(facade, parsed) -> None:
+                # WORKAROUND(esmporium-15): a page whose file lists an index will
+                # not give is raised, and kills the whole search (TCRE stage,
+                # 2026-12-22, esgf-node.ornl.gov). esmporium writes nothing of such
+                # a page before raising, so skipping it is safe: the run is marked
+                # incomplete, and the next run saves it.
+                try:
+                    save(facade, parsed)
+                except CouldNotGetSearchResponseError as error:
+                    logger.warning(
+                        "  a page of %d result(s) not saved, its file lists failed: %s",
+                        len(parsed),
+                        str(error)[:200],
+                    )
+                    pages_not_saved.append(str(error)[:120])
+
+            yield save_or_skip
 
     outcomes = search(
         requirement,
@@ -219,6 +242,10 @@ def search_requirement(  # noqa: PLR0913
         )
         if not outcome.answered:
             report.unanswered.append(f"{outcome.project}: {', '.join(outcome.roles)}")
+    report.unanswered += [
+        f"a page of results not saved (file lists failed): {why}"
+        for why in pages_not_saved
+    ]
 
     return report
 

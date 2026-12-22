@@ -53,29 +53,55 @@ searching, emailing and downloading.
 - MRI-ESM2-0 was missing from ECS because its piControl header needs 135 range
   requests and we allowed 128. Fixed: the budget is now 1024.
 - GISS-E2-1-G r1i1p5f1 and GISS-E2-1-H r1i1p3f1 are missing because their piControl
-  is only on `esgf3.dkrz.de`, which answers HTTP 502 to every file request. Nothing
-  to fix here; they are retried every run.
+  is only on `esgf3.dkrz.de`, which answers HTTP 502 for it. DKRZ has moved CMIP6
+  data to tape, to make room for CMIP7, and no longer serves it through ESGF (see
+  "Data only on DKRZ's tape", below).
 - Every CMIP5 model is in "could not check": CMIP5 publishes its branch time
-  without units, and esmporium will not guess them (to raise upstream, below).
+  without units, and esmporium will not guess them (see "CMIP5 branch time fixes",
+  below).
+- The TCRE stage died when `esgf-node.ornl.gov` would not give the file lists for a
+  page of search results. Fixed here: such a page is skipped and the run marked
+  incomplete; the next run saves it.
 
 ## Next
 
 1. **Move the live database to a shared place** (see the README), so a second clone
    on the server can read it, and development works on a copy.
-2. **esmporium, to raise** (written up in `docs/esmporium-fixes.md` before they go):
-   - CMIP5 branch time units: an opt-in assumption that a CMIP5 `branch_time` is in
-     the parent's time units (the CMIP5 convention), so CMIP5 is checked, degraded,
-     rather than never.
+2. **CMIP5 branch time fixes, in this repository (not esmporium)**. A CMIP5 header
+   gives `branch_time` without units, so no branch point is placed and every CMIP5
+   model waits on "time information" for ever. esmporium takes the fixes as an
+   argument (`parent_fixes=`, a `ParentFixes`, on `enrich_by_id` and
+   `build_header_facts_provider`), so they can live here: a table of CMIP5 models,
+   each with its branch time's units (by the CMIP5 convention, the parent's time
+   units, checked model by model), and a `ParentFixes` built from it and passed in.
+   Each fix should say where it came from. CSIRO-Mk3.6.0 and INM-CM4 (whose headers
+   do not name the parent's variant) belong in the same table.
+3. **Data only on DKRZ's tape** (not started; don't implement yet). DKRZ removed
+   CMIP6 data from its ESGF node (to tape) to make room for CMIP7, so data whose
+   only copy was there is no longer served, e.g. GISS-E2-1-G r1i1p5f1 piControl. It
+   is still in DKRZ's archive, CERA (<https://www.wdc-climate.de/ui>), which needs a
+   login. A special strategy for it:
+   1. dump the list of datasets only available from DKRZ (no other replica);
+   2. find each in CERA;
+   3. get their information and data from CERA instead. Always download the whole
+      file: header reads are not a thing for data on tape, so time information is
+      read from the downloaded copy (esmporium reads local copies first).
+
+   This means building our own esmporium API facade for CERA, with authentication.
+   Doable, and a good test of how injectable esmporium's API facades are.
+4. **esmporium, to raise** (written up in `docs/esmporium-fixes.md` before they go):
+   - A page whose file lists an index will not give kills the whole search (item
+     15): it should count as that index not answering, so the next is asked.
    - Awkward headers: when a header needs more than a few dozen range requests,
      download the file and read it locally. Measured on MRI-ESM2-0's 958 MB
      piControl: 201 s for 135 requests, 103 s for the whole file, which ECS wants
      anyway.
    - Header reads hold SQLite's write lock through their HTTP requests (item 14,
      still open for the parent walk and enrichment).
-3. **CSIRO-Mk3.6.0 and INM-CM4 (CMIP5)**: parents not found, because their headers do
+5. **CSIRO-Mk3.6.0 and INM-CM4 (CMIP5)**: parents not found, because their headers do
    not name the parent's variant. esmporium ships a fix for `inmcm4`; check it matches
-   the search index's spelling `INM-CM4`.
-4. **Later**: upstream what was built here first (solve snapshots and "what changed",
+   the search index's spelling `INM-CM4` (and see 2).
+6. **Later**: upstream what was built here first (solve snapshots and "what changed",
    the resolve loop, the download retry policy), once they have settled.
 
 ## esmporium: what was fixed upstream
@@ -108,4 +134,5 @@ N, bump the pin and delete the workaround.
 | `downloading.py` | retry waits, escalation, follow-the-latest-run | WORKAROUND(esmporium-7): no retry policy upstream |
 | `snapshots.py` | each run's verdict per model-variant, compared run to run | WORKAROUND(esmporium-8): esmporium diffs datasets, not solves |
 | `pipeline.py` `resolve` | the solve -> look up -> solve loop, each input tried at most twice a run | item 10: every caller writes this loop |
+| `esgf.py` `search_requirement` | a page whose file lists fail is skipped, and the run marked incomplete | WORKAROUND(esmporium-15): the failure otherwise ends the whole search |
 | `snapshots.py` `enrichment_cause` | tells node-down / header-too-large / CMIP5 apart | esmporium gives one status, `needs_enrichment`, for all three |

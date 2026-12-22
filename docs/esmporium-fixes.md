@@ -326,3 +326,19 @@ solve again, trying each input once per run. A `resolve(engine, requirement, ...
 - **Our workaround:** `SEARCH_WRITE_LOCK` (deleted at the a219ba6 pin, which has the
   fix); `BUSY_TIMEOUT_MS` in `src/local/database.py` raises the busy timeout to an
   hour so the download worker can wait out a parent walk's header reads (kept).
+
+## 15. A page whose file lists an index will not give kills the whole search
+
+- **What happens:** with `build_result_processor_with_file_access`, each page of
+  results has its file lists fetched before it is written (item 14's fix). If the
+  index does not answer those requests, `fetch_solr_file_access` raises
+  `CouldNotGetSearchResponseError` out of the processor, through `search()`, and the
+  whole search (every use case of the run) fails. Seen 2026-12-22, TCRE stage,
+  `esgf-node.ornl.gov`.
+- **What it should do:** count it as that index not answering this search, like a
+  failed search request: nothing of the page written (as now), the health recorder
+  told, and, with `stop_at_first_result=False`, the other indexes still asked. The
+  outcome should say the search was not fully answered.
+- **Our workaround:** `search_requirement` in `src/local/esgf.py` wraps the processor:
+  a page whose file lists fail is logged and skipped (esmporium has written nothing
+  of it), and the run is marked incomplete, so the next run saves it.
