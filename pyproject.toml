@@ -40,7 +40,7 @@ package = true
 [tool.uv.sources]
 # Pinned to an exact commit so nothing changes under us until we choose to bump it.
 # 115123e is the head of esmporium PR #104 (aux-fixes-18c), the top of the stack.
-esmporium = { git = "https://github.com/esmporium/esmporium.git", rev = "115123ea4319454fe312b88c3361b6488441b7f2" }
+esmporium = { git = "https://github.com/esmporium/esmporium.git", rev = "a219ba6c944efdfa0e74a1c4a4ee56c54a26795d" }
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

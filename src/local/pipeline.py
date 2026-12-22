@@ -36,7 +36,6 @@ from local.esgf import (
     AUX_LINKER,
     HEADER_BUDGET,
     DeferredSearchHealth,
-    aux_searcher,
     http_client,
     search_requirement,
     search_selector,
@@ -236,7 +235,6 @@ def resolve(
                         selector=selector,
                         client=client,
                         api_call_observer=observer,
-                        searcher=aux_searcher(selector, client, observer),
                     )
                     session.commit()
                 observer.flush()

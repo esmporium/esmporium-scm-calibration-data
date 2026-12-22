@@ -547,7 +547,7 @@ wheels = [
 [[package]]
 name = "esmporium"
 version = "0.1.2.post1"
-source = { git = "https://github.com/esmporium/esmporium.git?rev=115123ea4319454fe312b88c3361b6488441b7f2#115123ea4319454fe312b88c3361b6488441b7f2" }
+source = { git = "https://github.com/esmporium/esmporium.git?rev=a219ba6c944efdfa0e74a1c4a4ee56c54a26795d#a219ba6c944efdfa0e74a1c4a4ee56c54a26795d" }
 dependencies = [
     { name = "alembic" },
     { name = "httpx" },
@@ -1135,7 +1135,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "esmporium", extras = ["headers", "calendars"], git = "https://github.com/esmporium/esmporium.git?rev=115123ea4319454fe312b88c3361b6488441b7f2" },
+    { name = "esmporium", extras = ["headers", "calendars"], git = "https://github.com/esmporium/esmporium.git?rev=a219ba6c944efdfa0e74a1c4a4ee56c54a26795d" },
     { name = "jupyterlab", specifier = ">=4.0.0" },
     { name = "jupytext", specifier = ">=1.15.2" },
     { name = "pre-commit", specifier = ">=3.3.1" },

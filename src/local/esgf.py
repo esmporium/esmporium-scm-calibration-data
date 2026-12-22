@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 
 import httpx
 from esmporium.db import (
-    aggregate_host_health,
     build_header_facts_provider,
     build_parent_searcher_with_file_access,
     build_result_processor_with_file_access,
@@ -36,7 +35,7 @@ from esmporium.requirements import (
     Requirement,
     SameModelGrid,
 )
-from esmporium.search import search, search_single_project
+from esmporium.search import search
 from sqlalchemy import Engine
 from sqlmodel import Session
 
@@ -47,9 +46,6 @@ logger = logging.getLogger(__name__)
 
 TIMEOUT = 120.0
 """Seconds to wait for any one node, search or data"""
-
-DEAD_AFTER_CALLS = 3
-"""An index which has failed this many calls, and never answered, is skipped"""
 
 HEADER_BUDGET = ReadBudget(max_requests=128, max_bytes=8 * 1024 * 1024)
 """
@@ -64,24 +60,9 @@ AUX_LINKER = SameModelGrid(
     rank=(*CLOSEST_FIRST, *FIXED_FIRST, *NEWEST_VERSION, LowestVariantFirst())
 )
 """
-WORKAROUND(esmporium-5): `SameModelGrid()` ranks nothing by default
-
-So a model publishing `areacella` for every experiment ties and links none. Closest
-run first, fixed fields before time-varying, then the newest version, then (ours)
-the lowest variant, so candidates from several other variants of one model grid do
-not tie (see `LowestVariantFirst`).
-"""
-
-SEARCH_WRITE_LOCK = threading.Lock()
-"""
-WORKAROUND(esmporium-14): one search thread at a time writes its results
-
-The file-access processor holds SQLite's write lock (`BEGIN IMMEDIATE`) from storing
-a page of results until it has fetched every file list for that page over HTTP,
-which for a large page takes minutes. Searches run in parallel threads, so the others
-waited on that lock until SQLite gave up: both full searches of 2026-12-21 died with
-"database is locked". Waiting on this lock instead never times out; the searches
-themselves still run in parallel.
+esmporium's default ranking (closest run first, fixed fields before time-varying,
+then the newest version), then ours: the lowest variant, so candidates from several
+other variants of one model grid do not tie (see `LowestVariantFirst`).
 """
 
 PARENT_CHUNK = 50
@@ -99,11 +80,13 @@ class DeferredSearchHealth:
     """
     Search API call records, held until no write transaction is open
 
-    WORKAROUND(esmporium-1): the file-access processor calls the observer inside its
-    own write transaction, and `record_search_api_calls` opens a second session to
-    write, which waits on the first until SQLite gives up ("database is locked"). So
-    calls are held here and written by [flush][(c).flush] once the work holding the
-    lock has committed. Nothing is lost; the records just land later.
+    WORKAROUND(esmporium-14, the lookups' half): `find_parents_by_id`,
+    `find_aux_by_id` and `enrich_by_id` still search while the caller's session
+    holds the write lock, and `record_search_api_calls` opens a second session to
+    write, which would wait on the first until SQLite gives up. So calls are held
+    here and written by [flush][(c).flush] once the work holding the lock has
+    committed. Nothing is lost; the records just land later. (The search's own
+    processor no longer holds the lock while it makes requests, as of 1657d9d.)
     """
 
     def __init__(self, engine: Engine) -> None:
@@ -124,57 +107,15 @@ class DeferredSearchHealth:
             self._write(call)
 
 
-ESGF_NG_HOSTS = frozenset({"search.east.esgf.io", "search.west.esgf.io"})
-"""The ESGF-NG (STAC) indexes, the only ones which hold CMIP7"""
-
-
-def _cmip7_only(canonical) -> bool:
-    """Whether a query asks for CMIP7 and nothing else"""
-    projects = tuple(getattr(canonical, "project", ()) or ())
-    return bool(projects) and set(projects) == {"CMIP7"}
-
-
 def search_selector(engine: Engine):
     """
-    Get esmporium's health selector, minus the indexes which have never answered
+    Get esmporium's health selector: fastest index first, failing ones skipped
 
-    WORKAROUND(esmporium-12): CMIP7 queries go to the ESGF-NG indexes only. NCI's
-    Solr index is in esmporium's CMIP7 pool and answers CMIP7 queries fast and
-    empty, so it ranks first, and a parent search took its empty answer as "not on
-    ESGF" (fixed upstream on esmporium branch cmip7-stac-only-19f).
-
-    WORKAROUND(esmporium-9): the health selector orders indexes by response time but
-    still asks every one. An index which has failed at least `DEAD_AFTER_CALLS` calls
-    and answered none is left out (2026-12-21: CEDA's Solr index answers 404, DKRZ's
-    times out). Built fresh for each run, so an index which recovers is asked again.
+    It leaves out an index which has failed repeatedly with no success lately, and
+    sends CMIP7 queries to the ESGF-NG indexes only. Built fresh for each round, so
+    what the last round learnt orders this one.
     """
-    health = aggregate_host_health(engine)
-    dead = {
-        host
-        for host, each in health.items()
-        if each.n_success == 0 and each.n_calls >= DEAD_AFTER_CALLS
-    }
-    if dead:
-        logger.info(
-            "skipping search indexes that have never answered: %s", sorted(dead)
-        )
-    ranked = build_health_selector(engine)
-
-    def select(canonical, attempt: int):
-        alive = 0
-        underlying = 0
-        while (facade := ranked(canonical, underlying)) is not None:
-            underlying += 1
-            if facade.search_api.host in dead:
-                continue
-            if _cmip7_only(canonical) and facade.search_api.host not in ESGF_NG_HOSTS:
-                continue
-            if alive == attempt:
-                return facade
-            alive += 1
-        return None
-
-    return select
+    return build_health_selector(engine)
 
 
 @dataclass
@@ -246,9 +187,8 @@ def search_requirement(  # noqa: PLR0913
             )
 
             def processor(facade, parsed_documents) -> None:
-                with SEARCH_WRITE_LOCK:
-                    inner(facade, parsed_documents)  # commits
-                    observer.flush()
+                inner(facade, parsed_documents)  # commits
+                observer.flush()
 
             yield processor
 
@@ -276,29 +216,6 @@ def search_requirement(  # noqa: PLR0913
     return report
 
 
-def aux_searcher(selector, client: httpx.Client, observer: DeferredSearchHealth):
-    """
-    Get a searcher for aux datasets which saves them *with their files*
-
-    WORKAROUND(esmporium-4): `find_aux_by_id`'s default searcher saves the datasets
-    only, so linked cell areas would plan zero files to download.
-    """
-
-    def searcher(session: Session, query) -> None:
-        search_single_project(
-            query,
-            selector,
-            client=client,
-            api_call_observer=observer,
-            processor=build_result_processor_with_file_access(
-                session, client=client, api_call_observer=observer
-            ),
-            warn_on_pagination=False,
-        )
-
-    return searcher
-
-
 def walk_parents(  # noqa: PLR0913
     engine: Engine,
     ids: Sequence[int],
@@ -311,9 +228,10 @@ def walk_parents(  # noqa: PLR0913
     """
     Walk back to the control from each of `ids`, setting aside those whose walk fails
 
-    WORKAROUND(esmporium-3): esmporium's walk is all or nothing, so one version whose
-    header no node serves fails the lot. So walk in chunks, and walk a failed chunk
-    one version at a time.
+    esmporium now sets aside a version whose header no node serves (`without_facts`),
+    but anything else that goes wrong (a search index failing mid-walk, say) still
+    fails the whole walk. So walk in chunks, and walk a failed chunk one version at
+    a time: costs nothing when no walk fails.
 
     Returns
     -------

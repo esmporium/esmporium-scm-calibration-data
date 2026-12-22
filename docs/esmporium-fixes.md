@@ -10,7 +10,7 @@ conventions (PLAN.md's per-PR rules, changelog fragments, numpydoc, `make checks
 win. Breaking changes are fine: we pin esmporium to an exact commit and bump
 deliberately, and our database can be wiped.
 
-Everything below was checked against esmporium at **115123e** (head of PR #104,
+Items 1-13 below were checked against esmporium at **115123e** (head of PR #104,
 `aux-fixes-18c`) on 2026-12-21. Line numbers are at that commit. Several items were
 first found by CMIP-Output-Tracking's unmerged `use-case-download` branch
 (`scripts/download-use-cases.py`), which has working workarounds for 1, 3, 4, 5, 6 and 9.
@@ -19,24 +19,24 @@ When a fix lands, tick it here, bump the pin in this repository's `pyproject.tom
 and delete the matching workaround (each is marked `WORKAROUND(esmporium-N)` in our
 code).
 
-## Status (2026-12-21)
+## Status (2026-12-22)
 
-Opened in esmporium as a stack on #104. See esmporium's
-`docs/further-background/deployment-fixes-19.md` for what each one does.
+Pinned to esmporium **a219ba6** (2026-12-22, head of #111; same code as 1657d9d), which carries 19a-19f and the item 14
+fix. See esmporium's `docs/further-background/deployment-fixes-19.md`.
 
-| # | esmporium PR | State |
+| # | State at a219ba6 | Our code now |
 |---|---|---|
-| 1 | [#109](https://github.com/esmporium/esmporium/pull/109) 19a | open. Wider than described here: every search request now waits until the caller's transaction is committed (aux and parent lookups too). Still open: the header-read health recorder has the same problem, though nothing passes it into a parent lookup today |
-| 3 | [#105](https://github.com/esmporium/esmporium/pull/105) 19b | open. Unreadable versions are listed in `without_facts`; a missing header reader still raises |
-| 4 | [#106](https://github.com/esmporium/esmporium/pull/106) 19c | open |
-| 5 | [#107](https://github.com/esmporium/esmporium/pull/107) 19d | open |
-| 9 | [#108](https://github.com/esmporium/esmporium/pull/108) 19e | open. Skips an index after 3 failed calls and no success in the last day; both are settings |
-| 6 | not opened | **we owe evidence**: measured on the cited ACCESS-CM2 files, a header took 1 request and header + time bounds 7-11, within today's 8/32. Which read actually ran out? |
-| 7 | not for esmporium yet | **built here first** (decided 2026-12-21): our own retry/escalation policy beside esmporium's `Download` table. Moved upstream later only if it proves general. The one esmporium behaviour it has to work around is GIVEN_UP being re-queued by `queue_downloads`. |
-| 12 | esmporium branch `cmip7-stac-only-19f` (on 19e, not yet committed) | fixed there: NCI's Solr index was in the CMIP7 pool and answered fast and empty, so the health selector ranked it first and the parent search read its empty answer as "not on ESGF"; the CMIP7 pool is now ESGF-NG only. **Our workaround until we pin to it:** our selector sends CMIP7 queries to `search.east`/`search.west` only. With it, CMIP7 ACCESS-ESM1-6 TCR and ECS are satisfied (2026-12-21) |
-| 13 | not opened | low: a stored AMBIGUOUS aux link is not asked about again, so a better linker never gets to re-link it |
-| 10 | here | our resolve loop now allows each lookup twice per run (`TRIES_PER_RUN`): enrichment can write a `global_attributes` parent row that outranks a walk's `search_record` row, so a version needs walking again, and the new link's branch point needs enriching again |
-| 2, 8, 11 | not opened | still to do |
+| 1 | the file-access processor no longer holds the lock while it searches | `DeferredSearchHealth` kept, retagged 14: the lookups still search inside a caller's write transaction |
+| 3 | an unreadable version is set aside (`without_facts`); any other failure still fails the walk | chunked walk kept as a cheap safety net, no longer marked a workaround |
+| 4 | `find_aux_by_id`'s default searcher saves files | our aux searcher deleted |
+| 5 | `SameModelGrid()` has a default ranking | our `AUX_LINKER` kept: it adds `LowestVariantFirst` after esmporium's ranking |
+| 6 | not opened (we owe evidence) | `HEADER_BUDGET` kept |
+| 7 | built here | here |
+| 9 | the health selector skips an index after repeated failures | our dead-index filter deleted |
+| 12 | the CMIP7 pool is ESGF-NG only | our CMIP7 filter deleted |
+| 14 | processor: plan, fetch, then one short write | `SEARCH_WRITE_LOCK` deleted; `BUSY_TIMEOUT_MS` kept for the lookups. Still open: the lookups, and plain reads taking `BEGIN IMMEDIATE` |
+| 10 | here (`TRIES_PER_RUN`) | here |
+| 2, 8, 11, 13 | not opened | |
 
 ## Priority order
 
