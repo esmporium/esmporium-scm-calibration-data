@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
+import httpx
 from esmporium.db import (
     DatabaseCatalogue,
     build_header_read_health_selector,
@@ -42,6 +43,7 @@ from local.esgf import (
     search_selector,
     walk_parents,
 )
+from local.progress import SearchProgress
 from local.snapshots import DailyRun, create_tables, record_run, start_run
 from local.use_cases import PROJECTS, UseCase
 
@@ -49,6 +51,14 @@ logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 12
 """How many solve -> look up rounds to allow before recording what we have"""
+
+ENRICH_CHUNK = 64
+"""
+Versions handed to `enrich_by_id` at once
+
+So the watch view can count them off, and each call's transaction (which holds the
+write lock through its header reads, esmporium-fixes item 14) stays short.
+"""
 
 TRIES_PER_RUN = 2
 """
@@ -134,6 +144,14 @@ def summarise(name: str, result: SolveResult) -> str:
     )
 
 
+def verdict(result: SolveResult) -> str:
+    """Summarise one solve for the watch view, e.g. `12 satisfied, 30 waiting`"""
+    return (
+        f"{len(result.satisfied)} satisfied, {len(result.unsatisfied)} unsatisfied, "
+        f"{len(result.ambiguous)} ambiguous, {len(result.couldnt_answer)} waiting"
+    )
+
+
 def solve_all(
     engine: Engine, use_cases: Mapping[str, UseCase]
 ) -> dict[str, SolveResult]:
@@ -142,13 +160,53 @@ def solve_all(
     return {key: solve(uc.requirement, catalogue) for key, uc in use_cases.items()}
 
 
-def resolve(
+def enrich_in_chunks(  # noqa: PLR0913
+    engine: Engine,
+    inputs: Sequence,
+    *,
+    client: httpx.Client,
+    selector,
+    executors,
+    failures: dict[int, str] | None,
+    progress: SearchProgress,
+) -> None:
+    """
+    Read time information for `inputs`, `ENRICH_CHUNK` at a time, counting them off
+
+    Why each version's could not be read goes into `failures`, if given.
+    """
+    progress.start_step("file headers", len(inputs))
+    rows: Counter = Counter()
+    n_cannot = 0
+    for start in range(0, len(inputs), ENRICH_CHUNK):
+        chunk = inputs[start : start + ENRICH_CHUNK]
+        with Session(engine) as session:
+            report = enrich_by_id(
+                session,
+                chunk,
+                client=client,
+                selector=selector,
+                header_budget=HEADER_BUDGET,
+                executors=executors,
+            )
+            session.commit()
+        rows.update(report.rows_written)
+        n_cannot += len(report.cannot_enrich)
+        if failures is not None:
+            for failed in report.cannot_enrich:
+                failures[failed.dataset_version_id] = failed.reason
+        progress.advance(len(chunk))
+    logger.info("  rows=%s cannot_enrich=%d", dict(rows), n_cannot)
+
+
+def resolve(  # noqa: PLR0913
     engine: Engine,
     use_cases: Mapping[str, UseCase],
     *,
     max_rounds: int = MAX_ROUNDS,
     reports_dir: Path | None = None,
     enrich_failures: dict[int, str] | None = None,
+    progress: SearchProgress | None = None,
 ) -> dict[str, SolveResult]:
     """
     Solve, look up whatever the solves say is missing, and solve again
@@ -176,11 +234,15 @@ def resolve(
         be read (esmporium's reason, the last one seen), by version id; the email
         tells a node being down from a file which cannot be read with it
 
+    progress
+        Where to say how far the rounds have got, for `scm-data watch-search`
+
     Returns
     -------
     :
         The final solve of each use case
     """
+    progress = progress or SearchProgress(None)
     observer = search_health(engine)
     tried_parents: Counter = Counter()
     tried_aux: Counter = Counter()
@@ -196,6 +258,11 @@ def resolve(
         for round_ in range(1, max_rounds + 1):
             for key, result in results.items():
                 logger.info("round %d: %s", round_, summarise(key, result))
+            progress.update(
+                round=round_,
+                step=None,
+                verdicts={key: verdict(r) for key, r in results.items()},
+            )
             if reports_dir is not None:
                 write_explanations(reports_dir, results, f"round{round_:02d}")
 
@@ -215,6 +282,7 @@ def resolve(
             )
             if not (parents or aux or enrich):
                 logger.info("resolve: settled after %d round(s)", round_)
+                progress.milestone(f"settled after {round_} round(s)")
                 break
 
             # Read fresh every round: what the last round learnt orders this one.
@@ -223,6 +291,10 @@ def resolve(
 
             if parents:
                 logger.info("round %d: parents of %d version(s)", round_, len(parents))
+                progress.milestone(
+                    f"round {round_}: parents of {len(parents)} version(s)"
+                )
+                progress.start_step("parents", len(parents))
                 walk_parents(
                     engine,
                     parents,
@@ -231,10 +303,12 @@ def resolve(
                     selector=selector,
                     header_selector=header_selector,
                     header_executors=header_executors,
+                    on_walked=progress.advance,
                 )
 
             if aux:
                 logger.info("round %d: aux for %d input(s)", round_, len(aux))
+                progress.start_step("cell areas", len(aux))
                 with Session(engine) as session:
                     linked = find_aux_by_id(
                         session,
@@ -251,27 +325,22 @@ def resolve(
                     len(linked.none_found),
                     len(linked.ambiguous),
                 )
+                progress.advance(len(aux))
 
             if enrich:
                 logger.info("round %d: enriching %d input(s)", round_, len(enrich))
-                with Session(engine) as session:
-                    report = enrich_by_id(
-                        session,
-                        enrich,
-                        client=client,
-                        selector=header_selector,
-                        header_budget=HEADER_BUDGET,
-                        executors=header_executors,
-                    )
-                    session.commit()
-                logger.info(
-                    "  rows=%s cannot_enrich=%d",
-                    dict(report.rows_written),
-                    len(report.cannot_enrich),
+                progress.milestone(
+                    f"round {round_}: file headers for {len(enrich)} input(s)"
                 )
-                if enrich_failures is not None:
-                    for failed in report.cannot_enrich:
-                        enrich_failures[failed.dataset_version_id] = failed.reason
+                enrich_in_chunks(
+                    engine,
+                    enrich,
+                    client=client,
+                    selector=header_selector,
+                    executors=header_executors,
+                    failures=enrich_failures,
+                    progress=progress,
+                )
 
             results = solve_all(engine, use_cases)
         else:
@@ -304,6 +373,7 @@ def run_daily(  # noqa: PLR0913
     every_index: bool = True,
     max_workers: int = 4,
     reports_dir: Path | None = None,
+    progress: SearchProgress | None = None,
 ) -> DailyRun:
     """
     Search, resolve and record one run
@@ -338,15 +408,26 @@ def run_daily(  # noqa: PLR0913
     reports_dir
         Where to write the solves' full explanations, if anywhere
 
+    progress
+        Where to say how far the run has got, for `scm-data watch-search`
+
     Returns
     -------
     :
         The finished run
     """
+    progress = progress or SearchProgress(None)
     create_tables(engine)
     run = start_run(engine, scope, list(use_cases))
     started = datetime.datetime.now(datetime.UTC)
     unanswered: list[str] = []
+    to_search = [
+        key
+        for key in use_cases
+        if search and (search_only is None or key in search_only)
+    ]
+    progress.update(use_cases=list(use_cases), to_search=len(to_search))
+    progress.milestone(f"run {run.id} started: {', '.join(use_cases)}")
 
     if search:
         observer = search_health(engine)
@@ -356,6 +437,7 @@ def run_daily(  # noqa: PLR0913
                     logger.info("search: %s skipped, solved from the database", key)
                     continue
                 logger.info("search: %s", key)
+                progress.update(searching=key)
                 report = search_requirement(
                     engine,
                     use_case.requirement,
@@ -372,15 +454,26 @@ def run_daily(  # noqa: PLR0913
                     len(report.unanswered),
                 )
                 unanswered += [f"{key} {each}" for each in report.unanswered]
+                progress.update(searched=progress.state.searched + 1, searching="")
+                progress.milestone(
+                    f"searched {key}: {report.n_records} record(s), "
+                    f"{len(report.unanswered)} unanswered"
+                )
 
     enrich_failures: dict[int, str] = {}
     results = resolve(
-        engine, use_cases, reports_dir=reports_dir, enrich_failures=enrich_failures
+        engine,
+        use_cases,
+        reports_dir=reports_dir,
+        enrich_failures=enrich_failures,
+        progress=progress,
     )
 
     run.complete = search and not unanswered
     run.unanswered = json.dumps(unanswered)
     run = record_run(engine, run, results, use_cases, enrich_failures)
+    progress.update(verdicts={key: verdict(r) for key, r in results.items()})
+    progress.milestone(f"run {run.id} recorded")
     logger.info(
         "run %d recorded (%s, complete=%s) in %s",
         run.id,

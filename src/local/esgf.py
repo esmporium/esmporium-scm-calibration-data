@@ -232,6 +232,7 @@ def walk_parents(  # noqa: PLR0913
     selector,
     header_selector,
     header_executors: Mapping[ReadLocation, Executor] | None = None,
+    on_walked: Callable[[int], None] = lambda _n: None,
 ) -> dict[int, str]:
     """
     Walk back to the control from each of `ids`, setting aside those whose walk fails
@@ -240,6 +241,8 @@ def walk_parents(  # noqa: PLR0913
     but anything else that goes wrong (a search index failing mid-walk, say) still
     fails the whole walk. So walk in chunks, and walk a failed chunk one version at
     a time: costs nothing when no walk fails.
+
+    `on_walked` is told how many versions each walk got through, for progress.
 
     Returns
     -------
@@ -291,6 +294,7 @@ def walk_parents(  # noqa: PLR0913
         chunk_failed: list[Exception] = []
         guarded(chunk, chunk_failed.append)
         if not chunk_failed:
+            on_walked(len(chunk))
             continue
         if len(chunk) > 1:
             logger.warning(
@@ -305,6 +309,7 @@ def walk_parents(  # noqa: PLR0913
                     each, f"{type(error).__name__}: {error}"
                 ),
             )
+            on_walked(1)
 
     for version_id, why in failed.items():
         logger.warning("  parents of version %d not found: %s", version_id, why[:300])

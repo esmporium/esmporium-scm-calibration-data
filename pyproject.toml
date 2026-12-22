@@ -10,6 +10,7 @@ dependencies = [
     # What the daily search, email and download jobs need
     "esmporium[headers,calendars]",
     "python-dotenv>=1.0.0",
+    "rich>=13.9",
 ]
 name = "local"
 version = "0.1.0"

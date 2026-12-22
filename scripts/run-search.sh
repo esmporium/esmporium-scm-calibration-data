@@ -27,16 +27,20 @@ fi
 
 mkdir -p logs
 LOG_FILE="logs/search-$(date +%Y-%m).log"
+SUMMARY_FILE="logs/search-summary-$(date +%Y-%m).log"
 LOCK_FILE="logs/search.lock"
 
+# A line for both logs: the full one (stdout, below) and the milestones-only one.
+note() { echo "=== $(date --iso-8601=seconds 2> /dev/null || date) $* ===" | tee -a "$SUMMARY_FILE"; }
+
 {
-    echo "=== $(date --iso-8601=seconds 2> /dev/null || date) search starting ==="
+    note "search starting"
     if ! flock -n 9; then
-        echo "another search is still running (lock $LOCK_FILE held): skipping"
+        note "another search is still running (lock $LOCK_FILE held): skipping"
         exit 0
     fi
-    uv run scm-data search --send "$@"
-    echo "=== $(date --iso-8601=seconds 2> /dev/null || date) search finished ok ==="
+    SCM_STAGE="daily" uv run scm-data search --send "$@"
+    note "search finished ok"
 } 9> "$LOCK_FILE" >> "$LOG_FILE" 2>&1 || {
     status=$?
     echo "Daily search FAILED (exit $status). Last 40 lines of $LOG_FILE:" >&2

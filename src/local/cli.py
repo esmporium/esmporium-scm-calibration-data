@@ -24,13 +24,15 @@ from __future__ import annotations
 import argparse
 import datetime
 import logging
+import os
 import sys
 import traceback
 from collections.abc import Sequence
 from html import escape
+from pathlib import Path
 
 from local.emailing import EmailSettings, build_message, send_message
-from local.settings import Settings, load_env
+from local.settings import REPO_ROOT, Settings, load_env
 from local.use_cases import TABLE_GROUPS, all_use_cases
 
 logger = logging.getLogger("scm-data")
@@ -184,10 +186,40 @@ def _send_report(args: argparse.Namespace, engine, run) -> None:
     print(f"sent to {', '.join(recipients)}")
 
 
+SUMMARY_LOGGERS = ("local.pipeline", "local.cli")
+"""Whose INFO lines are milestones: the summary log keeps these, and every ERROR"""
+
+
+class _Milestones(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.ERROR or (
+            record.name in SUMMARY_LOGGERS and record.levelno >= logging.INFO
+        )
+
+
+def summary_log_path() -> Path:
+    """Get this month's milestone-only search log, `logs/search-summary-YYYY-MM.log`"""
+    month = datetime.datetime.now(datetime.UTC).strftime("%Y-%m")
+    return REPO_ROOT / "logs" / f"search-summary-{month}.log"
+
+
+def _log_milestones() -> None:
+    """Also write the search's milestones (stages, rounds, results) to their own log"""
+    path = summary_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(path)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    )
+    handler.addFilter(_Milestones())
+    logging.getLogger().addHandler(handler)
+
+
 def cmd_search(args: argparse.Namespace) -> int:
     """Search ESGF, resolve, record what every use case concluded, and report it"""
     from local.database import open_engine  # noqa: PLC0415
     from local.pipeline import narrowed, run_daily, scope_label  # noqa: PLC0415
+    from local.progress import SearchProgress, progress_path  # noqa: PLC0415
 
     settings = Settings.from_env()
     every = all_use_cases()
@@ -204,8 +236,12 @@ def cmd_search(args: argparse.Namespace) -> int:
     if set(keys) != set(every):
         scope += f";use_cases={'+'.join(sorted(keys))}"
 
+    _log_milestones()
     engine = open_engine(settings.db_path)
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M")
+    progress = SearchProgress(
+        progress_path(settings.db_path), stage=os.environ.get("SCM_STAGE", "")
+    )
     try:
         run = run_daily(
             engine,
@@ -216,11 +252,15 @@ def cmd_search(args: argparse.Namespace) -> int:
             every_index=not args.first_index_only,
             max_workers=args.workers,
             reports_dir=settings.db_path.parent / "explanations" / stamp,
+            progress=progress,
         )
-    except Exception:
-        if args.send:
+    except BaseException as error:
+        progress.milestone("FAILED: see the log")
+        progress.finish(failed=True)
+        if args.send and isinstance(error, Exception):
             _send_failure(settings, scope, traceback.format_exc())
         raise
+    progress.finish()
     _send_report(args, engine, run)
     return 0
 
@@ -348,9 +388,33 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _add_send_options(parser: argparse.ArgumentParser) -> None:
-    from pathlib import Path  # noqa: PLC0415
+def cmd_watch_search(args: argparse.Namespace) -> int:
+    """Watch a search live: stage, step, progress. Ctrl+C leaves; nothing stops"""
+    from local.watch import live, search_view  # noqa: PLC0415
 
+    settings = Settings.from_env()
+    return live(
+        lambda: search_view(settings.db_path), interval=args.interval, once=args.once
+    )
+
+
+def cmd_watch_downloads(args: argparse.Namespace) -> int:
+    """Watch the downloads live: the queue, and each dataset under way. Ctrl+C leaves"""
+    from local.watch import DownloadWatcher, live  # noqa: PLC0415
+
+    settings = Settings.from_env()
+    watcher = DownloadWatcher(settings.db_path, dict(settings.download_roots))
+    return live(watcher, interval=args.interval, once=args.once)
+
+
+def _add_watch_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--interval", type=float, default=3.0, help="seconds between refreshes"
+    )
+    parser.add_argument("--once", action="store_true", help="show it once and exit")
+
+
+def _add_send_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--send", action="store_true", help="email the report")
     parser.add_argument(
         "--all", action="store_true", help="send to every EMAIL_RECIPIENTS address"
@@ -436,6 +500,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = commands.add_parser("status", help=cmd_status.__doc__)
     status.set_defaults(func=cmd_status)
+
+    watch_search = commands.add_parser("watch-search", help=cmd_watch_search.__doc__)
+    _add_watch_options(watch_search)
+    watch_search.set_defaults(func=cmd_watch_search)
+
+    watch_downloads = commands.add_parser(
+        "watch-downloads", help=cmd_watch_downloads.__doc__
+    )
+    _add_watch_options(watch_downloads)
+    watch_downloads.set_defaults(func=cmd_watch_downloads)
 
     report = commands.add_parser("report", help=cmd_report.__doc__)
     report.add_argument("--run", type=int, help="the run (default: the latest)")
