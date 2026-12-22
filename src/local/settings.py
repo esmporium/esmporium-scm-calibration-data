@@ -49,16 +49,40 @@ class MissingSettingError(ValueError):
         )
 
 
+SECRET_ENV = ".env.secret"  # noqa: S105 - a file name, not a password
+"""
+The private half of the settings (the mail password), beside `.env`
+
+So that `.env` can be readable by everyone who runs the live clone, while the
+password stays its owner's (`chmod 600`). Someone who cannot read it runs everything
+except sending mail. Optional: a `.env` holding the password works as before.
+"""
+
+
 def load_env(path: Path | None = None) -> None:
     """
-    Load `.env` into the process environment, without overriding what is already set
+    Load `.env.secret`, then `.env`, without overriding what is already set
+
+    The secret file first, so its password wins over an empty `SMTP_PASSWORD=` left
+    in `.env`. What is already in the environment wins over both.
 
     Parameters
     ----------
     path
-        The file to load, or `None` for the `.env` at the repository root
+        The file to load, or `None` for the `.env` at the repository root (and the
+        `.env.secret` beside it, if there is one this user may read)
     """
-    load_dotenv(path or REPO_ROOT / ".env", override=False)
+    if path is not None:
+        load_dotenv(path, override=False)
+        return
+    secret = REPO_ROOT / SECRET_ENV
+    try:
+        with secret.open() as handle:
+            load_dotenv(stream=handle, override=False)
+    except OSError:
+        # Missing, or another user's: everything but sending mail still works.
+        pass
+    load_dotenv(REPO_ROOT / ".env", override=False)
 
 
 @dataclass(frozen=True)

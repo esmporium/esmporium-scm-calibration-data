@@ -14,6 +14,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# Files written here (database, logs, locks) stay writable by the group, so everyone
+# in it can run the live clone and pick up where the last run left off.
+umask 002
+
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:$PATH"
 export UV_LINK_MODE=copy
 

@@ -15,6 +15,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# Files written here (database, logs, locks) stay writable by the group, so everyone
+# in it can run the live clone and pick up where the last run left off.
+umask 002
+
 # cron starts with a near-empty PATH; uv is usually installed per user.
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:$PATH"
 # The uv cache and the repository are usually on different filesystems on a server.

@@ -166,6 +166,24 @@ To update the live clone: test in a development clone, push, then
 `cd /data/esmporium/esmporium-scm-calibration-data && git pull`. A running search
 or worker carries on with the code it started with.
 
+### Sharing the live clone
+
+Everyone in the group `esmporium` can run the live clone (search, download, watch,
+report), each picking up where the last run left off, because:
+
+- **Python lives in a shared place**, `/data/esmporium/uv/python`, not in one
+  person's home: a venv's `python` uses the installation it was made from.
+  Everyone, and the crontab, sets `UV_PYTHON_INSTALL_DIR=/data/esmporium/uv/python`.
+- **Files stay group-writable**: everyone sets `umask 002`, as the scripts do; the
+  git repository is `core.sharedRepository=group`.
+- **Settings are group-readable, the password is not**: `.env` (folders,
+  recipients, sender) is `chmod 640`; `SMTP_PASSWORD` is in `.env.secret`
+  (`chmod 600`), its owner's alone. Someone who cannot read it runs everything
+  except `--send`; the owner (or cron) sends: `uv run scm-data report --send --all`.
+
+Only one search runs at a time (`logs/search.lock`) and one download worker
+(`dbs/download.lock`), whoever starts them.
+
 ### Development clones
 
 Only **one** clone, the live one, runs the cron jobs and downloads: two clones

@@ -95,3 +95,36 @@ def test_test_email_dry_run_goes_to_first_recipient_only(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "would send to first@example.com" in out
     assert "second@example.com" not in out
+
+
+def test_password_from_the_private_file(tmp_path, monkeypatch):
+    from local import settings  # noqa: PLC0415
+
+    (tmp_path / ".env").write_text("EMAIL_SENDER=a@example.org\nSMTP_PASSWORD=\n")
+    (tmp_path / ".env.secret").write_text("SMTP_PASSWORD=abcdabcdabcdabcd\n")
+    monkeypatch.setattr(settings, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("EMAIL_SENDER", raising=False)
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+
+    settings.load_env()
+
+    import os  # noqa: PLC0415
+
+    assert os.environ["EMAIL_SENDER"] == "a@example.org"
+    # The empty SMTP_PASSWORD= left in .env does not hide the secret file's.
+    assert os.environ["SMTP_PASSWORD"] == "abcdabcdabcdabcd"
+
+
+def test_an_unreadable_secret_file_is_skipped(tmp_path, monkeypatch):
+    from local import settings  # noqa: PLC0415
+
+    (tmp_path / ".env").write_text("EMAIL_SENDER=b@example.org\n")
+    (tmp_path / ".env.secret").mkdir()  # opening it fails, as another user's would
+    monkeypatch.setattr(settings, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("EMAIL_SENDER", raising=False)
+
+    settings.load_env()  # no error
+
+    import os  # noqa: PLC0415
+
+    assert os.environ["EMAIL_SENDER"] == "b@example.org"
