@@ -12,6 +12,11 @@
 #
 #   tmux new -s stages -d "scripts/run-stages.sh --all"
 #
+# To pick up part way through, set FROM_STAGE (1-based): every use case of the
+# earlier stages is still solved and reported, but only the new ones are searched for.
+#
+#   tmux new -s stages -d "FROM_STAGE=2 scripts/run-stages.sh --all"
+#
 # Extra arguments go to every `scm-data search` (`--all`: email every recipient).
 # Holds the daily search's lock throughout, so cron's search is skipped while this
 # runs rather than running alongside it. A stage which fails emails its error (the
@@ -39,6 +44,7 @@ STAGES=(
 mkdir -p logs
 LOG_FILE="logs/search-$(date +%Y-%m).log"
 LOCK_FILE="logs/search.lock"
+FROM_STAGE="${FROM_STAGE:-1}"
 
 stamp() { date --iso-8601=seconds 2> /dev/null || date; }
 
@@ -52,6 +58,9 @@ stamp() { date --iso-8601=seconds 2> /dev/null || date; }
     for i in "${!STAGES[@]}"; do
         read -r -a new <<< "${STAGES[$i]}"
         so_far+=("${new[@]}")
+        if (( i + 1 < FROM_STAGE )); then
+            continue
+        fi
 
         args=()
         for key in "${so_far[@]}"; do args+=(--use-case "$key"); done
