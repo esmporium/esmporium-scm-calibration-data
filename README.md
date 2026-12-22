@@ -71,13 +71,25 @@ uv run scm-data --help
 | `make test-email` | send a sample email to the **first** recipient only (`--all` for everyone, `--to` to override, `--dry-run` to print) |
 | `uv run scm-data search` | search ESGF, resolve, and record what every use case concluded; `--model`, `--project` and `--use-case` narrow it for a quick run, `--no-search` re-solves what the database holds, `--send` emails the report |
 | `uv run scm-data report` | rebuild the email for the latest run (or `--run N`) from the database alone, no network: print it, `--html PATH` to view in a browser, `--send` to email it |
+| `make status` | recent runs, download progress and disk space, once (read-only) |
+| `uv run scm-data watch-search` | live view of a search: stage, use cases searched, the resolve round and a bar for its step, each use case's latest counts, recent milestones |
+| `uv run scm-data watch-downloads` | live view of the downloads: the queue (bytes and files, per era) and a bar for each dataset being downloaded |
+| `make test` | run the tests |
+
+Both watch views only read: Ctrl+C leaves the view and stops nothing. `--once`
+prints one snapshot (e.g. to paste), `--interval` sets the refresh (3 s). For a
+plain record of the search's milestones (stages, rounds, results, errors), without
+the per-batch noise of the full log:
+
+```sh
+tail -f logs/search-summary-$(date +%Y-%m).log
+```
 
 A narrowed run (e.g. `--model MIROC6`) is only ever compared with earlier runs
 narrowed the same way, so a quick test never reports every other model as lost.
 Each run also writes every use case's full explanation, round by round, to
 `dbs/explanations/<time>/`, which is where to look to see why one model-variant is
 or is not satisfied.
-| `make test` | run the tests |
 
 `.env` is git-ignored and must stay that way. For Gmail, `SMTP_PASSWORD` is an app
 password (16 characters, no spaces); the values from CMIP-Output-Tracking's `.env`

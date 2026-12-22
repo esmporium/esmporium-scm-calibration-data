@@ -38,6 +38,12 @@ searching, emailing and downloading.
 - **Staged first search** (`scripts/run-stages.sh`): builds the first full search up
   a few use cases at a time, emailing after each stage, so downloads start early.
   `FROM_STAGE=N` starts part way through.
+- **Watching it** (rich): `scm-data watch-search` (stage, step and a bar for it,
+  each use case's latest counts) and `scm-data watch-downloads` (the queue, per era,
+  and a bar per dataset under way). Both only read: the search writes a small
+  progress file beside the database, and the worker's file states and `.part` files
+  are in the database and on disk. The search's milestones alone go to
+  `logs/search-summary-YYYY-MM.log`.
 - **Deployed**: running on the server since 2026-12-21. Cron: the full search at
   18:00 UTC (5am Melbourne in summer), downloads at 5 past every hour.
 
@@ -54,14 +60,9 @@ searching, emailing and downloading.
 
 ## Next
 
-1. **Progress views in the terminal** (rich): `scm-data watch-downloads` (a bar for
-   the whole queue, one per dataset being downloaded) and `scm-data watch-search`
-   (stage, step, and a bar for the step under way), plus a search log with the
-   milestones only. The worker and the search run from cron with no terminal, so
-   each writes a small progress file that the view reads.
-2. **Move the live database to a shared place** (see the README), so a second clone
+1. **Move the live database to a shared place** (see the README), so a second clone
    on the server can read it, and development works on a copy.
-3. **esmporium, to raise** (written up in `docs/esmporium-fixes.md` before they go):
+2. **esmporium, to raise** (written up in `docs/esmporium-fixes.md` before they go):
    - CMIP5 branch time units: an opt-in assumption that a CMIP5 `branch_time` is in
      the parent's time units (the CMIP5 convention), so CMIP5 is checked, degraded,
      rather than never.
@@ -71,10 +72,10 @@ searching, emailing and downloading.
      anyway.
    - Header reads hold SQLite's write lock through their HTTP requests (item 14,
      still open for the parent walk and enrichment).
-4. **CSIRO-Mk3.6.0 and INM-CM4 (CMIP5)**: parents not found, because their headers do
+3. **CSIRO-Mk3.6.0 and INM-CM4 (CMIP5)**: parents not found, because their headers do
    not name the parent's variant. esmporium ships a fix for `inmcm4`; check it matches
    the search index's spelling `INM-CM4`.
-5. **Later**: upstream what was built here first (solve snapshots and "what changed",
+4. **Later**: upstream what was built here first (solve snapshots and "what changed",
    the resolve loop, the download retry policy), once they have settled.
 
 ## esmporium: what was fixed upstream
