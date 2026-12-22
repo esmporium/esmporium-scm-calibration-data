@@ -73,7 +73,9 @@ def live(build: Callable[[], RenderableType], *, interval: float, once: bool) ->
         console.print(build())
         return 0
     try:
-        with Live(build(), console=console, screen=False, auto_refresh=False) as view:
+        # Full screen (like `top`): redrawing in place in the scrollback leaves copies
+        # of the frame behind whenever its height changes. Ctrl+C restores the terminal.
+        with Live(build(), console=console, screen=True, auto_refresh=False) as view:
             while True:
                 time.sleep(interval)
                 view.update(build(), refresh=True)
