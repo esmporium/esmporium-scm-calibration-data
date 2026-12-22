@@ -35,6 +35,7 @@ from sqlmodel import Session
 from local.esgf import (
     AUX_LINKER,
     HEADER_BUDGET,
+    header_readers,
     http_client,
     search_health,
     search_requirement,
@@ -184,7 +185,7 @@ def resolve(
         tried.update(new)
         return new
 
-    with http_client() as client:
+    with http_client() as client, header_readers() as header_executors:
         results = solve_all(engine, use_cases)
         for round_ in range(1, max_rounds + 1):
             for key, result in results.items():
@@ -223,6 +224,7 @@ def resolve(
                     observer=observer,
                     selector=selector,
                     header_selector=header_selector,
+                    header_executors=header_executors,
                 )
 
             if aux:
@@ -253,6 +255,7 @@ def resolve(
                         client=client,
                         selector=header_selector,
                         header_budget=HEADER_BUDGET,
+                        executors=header_executors,
                     )
                     session.commit()
                 logger.info(

@@ -13,12 +13,14 @@ Adapted from CMIP-Output-Tracking's `scripts/download-use-cases.py` (branch
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import httpx
 from esmporium.db import (
+    ReadLocation,
     build_header_facts_provider,
     build_parent_searcher_with_file_access,
     build_result_processor_with_file_access,
@@ -64,6 +66,18 @@ then the newest version), then ours: the lowest variant, so candidates from seve
 other variants of one model grid do not tie (see `LowestVariantFirst`).
 """
 
+HEADER_READ_THREADS = 8
+"""
+How many file headers are read at once, from data nodes
+
+esmporium reads one at a time unless given an executor. A read is almost all waiting
+on a data node, so a serial one left the first full search's parent walks and
+enrichment waiting on one request at a time (2026-12-22). 8 is esmporium's suggested
+start for `REMOTE`; its per-data-node limit (2 at once, by default) still applies,
+so the threads only help when the files are spread over several nodes, and no node
+sees more than it did before. Local copies are still read one at a time.
+"""
+
 PARENT_CHUNK = 50
 """Versions per parent walk, so one failure costs at most this many retries"""
 
@@ -73,6 +87,22 @@ def http_client() -> Iterator[httpx.Client]:
     """Open one HTTP client, with the same patience for every node"""
     with httpx.Client(follow_redirects=True, timeout=TIMEOUT) as client:
         yield client
+
+
+@contextmanager
+def header_readers() -> Iterator[Mapping[ReadLocation, Executor]]:
+    """
+    Open the threads file headers are read with, for `executors=` in esmporium
+
+    Returns
+    -------
+    :
+        One executor for reads from data nodes; shut down on leaving
+    """
+    with ThreadPoolExecutor(
+        max_workers=HEADER_READ_THREADS, thread_name_prefix="header-read"
+    ) as remote:
+        yield {ReadLocation.REMOTE: remote}
 
 
 def search_health(engine: Engine) -> SearchAPICallObserver:
@@ -197,6 +227,7 @@ def walk_parents(  # noqa: PLR0913
     observer: SearchAPICallObserver,
     selector,
     header_selector,
+    header_executors: Mapping[ReadLocation, Executor] | None = None,
 ) -> dict[int, str]:
     """
     Walk back to the control from each of `ids`, setting aside those whose walk fails
@@ -230,7 +261,10 @@ def walk_parents(  # noqa: PLR0913
                     selector=selector, client=client, api_call_observer=observer
                 ),
                 facts_provider=build_header_facts_provider(
-                    client=client, selector=header_selector, budget=HEADER_BUDGET
+                    client=client,
+                    selector=header_selector,
+                    budget=HEADER_BUDGET,
+                    executors=header_executors,
                 ),
             )
             session.commit()
