@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 TIMEOUT = 120.0
 """Seconds to wait for any one node, search or data"""
 
-HEADER_BUDGET = ReadBudget(max_requests=512, max_bytes=64 * 1024 * 1024)
+HEADER_BUDGET = ReadBudget(max_requests=1024, max_bytes=128 * 1024 * 1024)
 """
 WORKAROUND(esmporium-6): esmporium's default is 8 requests / 1 MiB
 
@@ -56,8 +56,8 @@ A netCDF-4 file written a step at a time spreads its metadata through the file:
 measured 2026-12-18, a 449 MB CMIP6 piControl file needed 64-128 requests, and
 2026-12-22, MRI-ESM2-0's 958 MB `piControl` `tas` (one file, 701 years) needed 135,
 the last at offset 918 MB. At 128 that piControl, and so every MRI-ESM2-0 branch
-point, was never read. About four times the most seen; only a file which needs them
-spends them, and a few hundred small range requests still cost far less than the
+point, was never read. About eight times the most seen; only a file which needs them
+spends them, and even a thousand small range requests cost far less than the
 file.
 """
 
