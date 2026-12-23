@@ -101,8 +101,9 @@ searching, emailing and downloading.
    it: a project account on the server to own the live clone and the crontab, so
    the live system is no one person's.
 
-   **Decided 2026-12-23**: a project Gmail account and a project account on the
-   server (`sudo -iu`), so either of us can send email and stop any job. The steps
+   **Decided 2026-12-23**: a project Gmail account (`esmporium.prod@gmail.com`) and a
+   project account on the server, `esmporiumprod` (ssh with our own keys, or
+   `sudo -iu`), so either of us can send email and stop any job. The steps
    are in [docs/project-account-plan.md](docs/project-account-plan.md).
 2. **Tidy up after the move**: once the live clone has shown it works (a stage
    email from it, downloads counting up), delete the old clone
