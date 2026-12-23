@@ -4,6 +4,27 @@ Written 2026-12-23. For the two of us who run the live clone on the server
 `esmporium`. When it is done, fold the result into the README ("Running it on the
 server") and tick off item 1 of "Next" in [PLAN.md](../PLAN.md).
 
+## Status (2026-12-23, 01:05 UTC)
+
+Done: Steps 1-5. Since 01:02 UTC everything runs as `esmporiumprod`: the staged
+search (restarted from stage 6, run 18), the download worker, and the crontab (no
+personal crontab runs anything). Email goes out from `esmporium.prod@gmail.com`.
+
+**For the second person**, once:
+
+1. Check you can get in: `sudo -iu esmporiumprod` from your own account on the
+   server (works now, as you have sudo). Then `exit`.
+2. Your own SSH keys, so you can also `ssh prod` from your server account and
+   `ssh esmporiumprod` from your laptop: Steps 3a and 3b, with your user name in
+   the key labels (`-C`).
+3. From now on, run nothing on the live system from your personal account. Use
+   `esmporiumprod`; see "Day to day, afterwards".
+4. The Gmail login details and backup codes are in `~/gmail-account.txt` in
+   `esmporiumprod`'s home. Add your phone as a backup 2-step phone if it isn't
+   yet.
+
+Still to do: Step 6 (optional), the login greeting (Step 4), and "Tidying up".
+
 ## Why
 
 Right now the live clone is shared between our two personal accounts. The setup
